@@ -62,6 +62,7 @@ export function createApp(): express.Application {
     res.json({
       status: 'healthy',
       system: 'SkoolSys Management System MVP',
+      version: '2.0.1',
       timestamp: new Date().toISOString()
     });
   });
