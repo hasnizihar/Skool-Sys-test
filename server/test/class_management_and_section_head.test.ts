@@ -72,10 +72,10 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
       VALUES (?, ?, ?, ?, ?, 1)
     `);
 
-    const sh1Id = Number(insertUser.run('sh_single_p2', 'sh1@test.local', passHash, 'Single Section Head', 'class_teacher').lastInsertRowid);
-    const shMultiId = Number(insertUser.run('sh_multi_p2', 'shmulti@test.local', passHash, 'Multi Section Head', 'class_teacher').lastInsertRowid);
-    const dualId = Number(insertUser.run('dual_role_p2', 'dual@test.local', passHash, 'Dual Role Teacher', 'class_teacher').lastInsertRowid);
-    const tOnlyId = Number(insertUser.run('teacher_only_p2', 'tonly@test.local', passHash, 'Teacher Only', 'class_teacher').lastInsertRowid);
+    const sh1Id = Number(insertUser.run('sh_single_p2', 'sh1@test.local', passHash, 'Single Section Head', 'section_head').lastInsertRowid);
+    const shMultiId = Number(insertUser.run('sh_multi_p2', 'shmulti@test.local', passHash, 'Multi Section Head', 'section_head').lastInsertRowid);
+    const dualId = Number(insertUser.run('dual_role_p2', 'dual@test.local', passHash, 'Dual Role Teacher', 'teacher').lastInsertRowid);
+    const tOnlyId = Number(insertUser.run('teacher_only_p2', 'tonly@test.local', passHash, 'Teacher Only', 'teacher').lastInsertRowid);
 
     // 5. Assign Section Heads
     const insSectionHead = db.prepare(`
@@ -94,7 +94,19 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
     `).run(dualId, classDualAssignedId);
     db.prepare('UPDATE classes SET class_teacher_id = ? WHERE id = ?').run(dualId, classDualAssignedId);
 
-    // 7. Login helper
+    // 7. Seed 9 active teaching periods so period recording tests validate against real schedule config
+    const insPeriod = db.prepare(`
+      INSERT INTO school_periods (period_number, name, start_time, end_time, is_active, sort_order)
+      VALUES (?, ?, ?, ?, 1, ?)
+    `);
+    for (let p = 1; p <= 9; p++) {
+      const startH = String(7 + p).padStart(2, '0');
+      const endH = String(8 + p).padStart(2, '0');
+      insPeriod.run(p, `Period ${p}`, `${startH}:00`, `${endH}:00`, p);
+    }
+    db.prepare(`INSERT OR REPLACE INTO timetable_settings (setting_key, setting_value) VALUES ('is_configured', '1')`).run();
+
+    // 8. Login helper
     const loginUser = async (username: string) => {
       const res = await server.request('/api/auth/login', {
         method: 'POST',
@@ -125,7 +137,7 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
         [section1Id],
         'Single section head should have exactly section1Id in sectionHeadSectionIds'
       );
-      assert.equal(shSingleUser.role, 'class_teacher', 'User role must remain class_teacher and not be overwritten');
+      assert.equal(shSingleUser.role, 'section_head', 'User role must remain section_head and not be overwritten');
 
       // Multi section head
       assert.ok(
@@ -185,7 +197,7 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
           classId: classInSec1Id,
           status: 'teaching',
           periodNumber: 1,
-          schoolDate: '2026-03-15',
+          schoolDate: '2026-03-16',
           activityNote: 'Regular mathematics session'
         })
       });
@@ -207,7 +219,7 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
           classId: classInSec2Id, // in Section 2, which shSingleUser is NOT assigned to
           status: 'teaching',
           periodNumber: 1,
-          schoolDate: '2026-03-15'
+          schoolDate: '2026-03-16'
         })
       });
 
@@ -228,7 +240,7 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
           classId: classDualAssignedId,
           status: 'other_activity',
           periodNumber: 2,
-          schoolDate: '2026-03-15',
+          schoolDate: '2026-03-16',
           activityNote: 'Assembly'
         })
       });
@@ -265,7 +277,7 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
           classId: classInSec2Id,
           status: 'teaching',
           periodNumber: 2,
-          schoolDate: '2026-03-15'
+          schoolDate: '2026-03-16'
         })
       });
       assert.equal(recordRes.status, 201);

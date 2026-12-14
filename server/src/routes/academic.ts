@@ -6,9 +6,11 @@ import {
   canAccessClass,
   canAccessStudent,
   canAccessSection,
-  getUserAssignments
+  getUserAssignments,
+  isAdminRole
 } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
+import { getColomboCivilDate, isValidCivilDate } from '../utils/dateUtils.js';
 import {
   getStudentSubjectEnrollments,
   getClassSubjectEnrollments,
@@ -172,7 +174,7 @@ router.get('/classes/:id/subjects', requireAuth, (req, res) => {
 // ============================================================================
 
 // 1. Create Class (Admin only)
-router.post('/classes', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/classes', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const { grade, name, class_teacher_id, section_id, academic_year_id } = req.body;
 
   if (grade === undefined || grade === null || !name || !String(name).trim()) {
@@ -286,7 +288,7 @@ router.post('/classes', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // 2. Update Class (Admin only)
-router.put('/classes/:id', requireAuth, requireRole(['admin']), (req, res) => {
+router.put('/classes/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const classId = Number(req.params.id);
   if (!classId || isNaN(classId)) {
     res.status(400).json({ error: 'Valid class ID is required.' });
@@ -419,7 +421,7 @@ router.put('/classes/:id', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // 3. Delete Class (Admin only, with strict safe deletion rules)
-router.delete('/classes/:id', requireAuth, requireRole(['admin']), (req, res) => {
+router.delete('/classes/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const classId = Number(req.params.id);
   if (!classId || isNaN(classId)) {
     res.status(400).json({ error: 'Valid class ID is required.' });
@@ -498,10 +500,17 @@ router.delete('/classes/:id', requireAuth, requireRole(['admin']), (req, res) =>
 });
 
 // Create Subject (Admin)
-router.post('/subjects', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/subjects', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const { code, name, category, grade_level } = req.body;
-  if (!code || !name) {
+  if (!code || !String(code).trim() || !name || !String(name).trim()) {
     res.status(400).json({ error: 'Subject code and name are required.' });
+    return;
+  }
+
+  const normalizedCode = String(code).trim().toUpperCase();
+  const existing = db.prepare('SELECT id FROM subjects WHERE UPPER(code) = ?').get(normalizedCode);
+  if (existing) {
+    res.status(409).json({ error: `Subject code "${normalizedCode}" already exists.` });
     return;
   }
 
@@ -510,10 +519,10 @@ router.post('/subjects', requireAuth, requireRole(['admin']), (req, res) => {
     VALUES (?, ?, ?, ?)
   `);
 
-  const result = stmt.run(code.toUpperCase(), name, category || 'Core', grade_level || '6-11');
+  const result = stmt.run(normalizedCode, String(name).trim(), category || 'Core', grade_level || '6-11');
   const subjectId = Number(result.lastInsertRowid);
 
-  logAudit(req.user!.id, req.user!.username, 'SUBJECT_CREATE', 'subjects', subjectId, { code, name }, req.ip);
+  logAudit(req.user!.id, req.user!.username, 'SUBJECT_CREATE', 'subjects', subjectId, { code: normalizedCode, name }, req.ip);
 
   res.status(201).json({ success: true, id: subjectId });
 });
@@ -660,7 +669,7 @@ router.get('/sections', requireAuth, (req, res) => {
     const allSections = db.prepare(sectionsSql).all() as any[];
 
     // Scoping: non-admin can only see sections they are assigned to
-    const visibleSections = user.role === 'admin'
+    const visibleSections = isAdminRole(user.role)
       ? allSections
       : allSections.filter((s: any) => canAccessSection(user, s.id));
 
@@ -767,7 +776,7 @@ router.get('/sections/:id', requireAuth, (req, res) => {
 });
 
 // Create Section (Admin only)
-router.post('/sections', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/sections', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const { name, description, grade_range } = req.body;
 
   if (!name || !String(name).trim()) {
@@ -803,7 +812,7 @@ router.post('/sections', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // Update Section (Admin only)
-router.put('/sections/:id', requireAuth, requireRole(['admin']), (req, res) => {
+router.put('/sections/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const sectionId = Number(req.params.id);
   const { name, description, grade_range } = req.body;
 
@@ -843,7 +852,7 @@ router.put('/sections/:id', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // Delete Section (Admin only)
-router.delete('/sections/:id', requireAuth, requireRole(['admin']), (req, res) => {
+router.delete('/sections/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const sectionId = Number(req.params.id);
 
   const current = db.prepare('SELECT * FROM sections WHERE id = ?').get(sectionId) as any;
@@ -872,7 +881,7 @@ router.delete('/sections/:id', requireAuth, requireRole(['admin']), (req, res) =
 });
 
 // Assign Classes to Section (Admin only)
-router.post('/sections/:id/classes', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/sections/:id/classes', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const sectionId = Number(req.params.id);
   const rawIds = req.body.classIds || req.body.class_ids;
 
@@ -905,7 +914,7 @@ router.post('/sections/:id/classes', requireAuth, requireRole(['admin']), (req, 
 });
 
 // Unassign Class from Section (Admin only)
-router.delete('/sections/:id/classes/:classId', requireAuth, requireRole(['admin']), (req, res) => {
+router.delete('/sections/:id/classes/:classId', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const sectionId = Number(req.params.id);
   const classId = Number(req.params.classId);
 
@@ -927,7 +936,7 @@ router.delete('/sections/:id/classes/:classId', requireAuth, requireRole(['admin
 });
 
 // Assign Section Head (Admin only)
-router.post('/sections/:id/heads', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/sections/:id/heads', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const sectionId = Number(req.params.id);
   const targetUserId = req.body.userId || req.body.user_id;
 
@@ -964,7 +973,7 @@ router.post('/sections/:id/heads', requireAuth, requireRole(['admin']), (req, re
 });
 
 // Remove Section Head (Admin only)
-router.delete('/sections/:id/heads/:userId', requireAuth, requireRole(['admin']), (req, res) => {
+router.delete('/sections/:id/heads/:userId', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const sectionId = Number(req.params.id);
   const userId = Number(req.params.userId);
 
@@ -1027,7 +1036,7 @@ router.get('/classes/:id/teachers', requireAuth, (req, res) => {
 });
 
 // Assign Class Teacher to Class (Admin only)
-router.post('/classes/:id/teachers', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/classes/:id/teachers', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const classId = Number(req.params.id);
   const targetTeacherId = req.body.teacherId || req.body.teacher_id;
 
@@ -1081,7 +1090,7 @@ router.post('/classes/:id/teachers', requireAuth, requireRole(['admin']), (req, 
 });
 
 // Remove Class Teacher from Class (Admin only)
-router.delete('/classes/:id/teachers/:teacherId', requireAuth, requireRole(['admin']), (req, res) => {
+router.delete('/classes/:id/teachers/:teacherId', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const classId = Number(req.params.id);
   const teacherId = Number(req.params.teacherId);
 
@@ -1130,14 +1139,24 @@ router.delete('/classes/:id/teachers/:teacherId', requireAuth, requireRole(['adm
 
 router.get('/dashboard-summary', requireAuth, (req, res) => {
   const user = req.user!;
-  const today = (typeof req.query.date === 'string' && req.query.date.trim()) || new Date().toISOString().slice(0, 10);
+  const requestedDate = typeof req.query.date === 'string' && req.query.date.trim() ? req.query.date.trim() : null;
+  if (requestedDate && !isValidCivilDate(requestedDate)) {
+    res.status(400).json({ error: `Invalid date '${requestedDate}'. Expected YYYY-MM-DD.` });
+    return;
+  }
+  const today = requestedDate || getColomboCivilDate();
+  const currentYear = db.prepare('SELECT id FROM academic_years WHERE is_current = 1').get() as { id: number } | undefined;
 
-  if (user.role === 'admin') {
-    // Principal (School-Wide View)
+  if (isAdminRole(user.role)) {
+    // Principal (School-Wide View scoped to active academic year when configured)
     // 1. Total enrolled students
-    const totalStudentsRow = db.prepare(`
-      SELECT COUNT(*) as count FROM enrollments WHERE status = 'enrolled'
-    `).get() as { count: number };
+    const totalStudentsRow = currentYear
+      ? (db.prepare(`
+          SELECT COUNT(*) as count FROM enrollments WHERE status = 'enrolled' AND academic_year_id = ?
+        `).get(currentYear.id) as { count: number })
+      : (db.prepare(`
+          SELECT COUNT(*) as count FROM enrollments WHERE status = 'enrolled'
+        `).get() as { count: number });
     const totalStudents = Number(totalStudentsRow?.count || 0);
 
     // 2. Attendance stats today
@@ -1161,7 +1180,9 @@ router.get('/dashboard-summary', requireAuth, (req, res) => {
     const attendanceRate = totalMarked > 0 ? Math.round((presentCount / totalMarked) * 100) : null;
 
     // 3. Classes submission stats
-    const totalClassesRow = db.prepare('SELECT COUNT(*) as count FROM classes').get() as { count: number };
+    const totalClassesRow = currentYear
+      ? (db.prepare('SELECT COUNT(*) as count FROM classes WHERE academic_year_id = ? OR academic_year_id IS NULL').get(currentYear.id) as { count: number })
+      : (db.prepare('SELECT COUNT(*) as count FROM classes').get() as { count: number });
     const totalClasses = Number(totalClassesRow?.count || 0);
 
     const submittedClassesRow = db.prepare(`

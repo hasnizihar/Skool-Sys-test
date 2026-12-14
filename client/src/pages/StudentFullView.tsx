@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   ArrowLeft,
   Printer,
@@ -9,17 +9,13 @@ import {
   Calendar,
   User,
   Shield,
-  CheckCircle2,
   School,
-  X,
   AlertCircle,
   Hash,
   Briefcase,
-  Save,
-  RotateCcw
+  Save
 } from 'lucide-react';
 import {
-  Modal,
   Paper,
   Text,
   Title,
@@ -31,7 +27,6 @@ import {
   Alert,
   Badge,
   Button,
-  ScrollArea,
   TextInput,
   Select,
   Tooltip,
@@ -42,6 +37,7 @@ import { useForm, isNotEmpty } from '@mantine/form';
 import { api } from '../api/client';
 import { UnsavedChangesModal } from '../components/UnsavedChangesModal';
 import { LoadingState, ErrorState } from '../ui/mantine';
+import { getColomboCivilDate } from '../utils/dateUtils';
 import './studentFullView.css';
 
 interface HeatmapProps {
@@ -133,11 +129,7 @@ const AttendanceContributionHeatmap: React.FC<HeatmapProps> = ({
     return { weeks: generatedWeeks, monthLabels: labels };
   }, [year]);
 
-  const todayStr = useMemo(() => {
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  }, []);
+  const [todayStr] = useState<string>(() => getColomboCivilDate());
 
   return (
     <div className="att-contrib-card card" style={{ padding: 0 }}>
@@ -461,11 +453,14 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
   const isBypassingGuardRef = useRef(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const [todayStr] = useState<string>(() => getColomboCivilDate());
+  const editStudentFormRef = useRef(editStudentForm);
+  useEffect(() => {
+    editStudentFormRef.current = editStudentForm;
+  });
 
-  const isEditDirty = useMemo(() => {
-    if (!isEditing) return false;
-    return editStudentForm.isDirty();
-  }, [isEditing, editStudentForm.values]);
+  const isEditDirty = isEditing && editStudentForm.isDirty();
 
   const handleAttemptLeaveEdit = (action: () => void) => {
     if (isEditDirty) {
@@ -524,12 +519,7 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
     return () => registerNavGuard(null);
   }, [registerNavGuard, isEditDirty, onNavigate]);
 
-  useEffect(() => {
-    loadStudent();
-    loadClasses();
-  }, [studentId]);
-
-  const loadStudent = async () => {
+  const loadStudent = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
@@ -553,24 +543,32 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
         guardian_phone_2: res.student.guardian_phone_2 || '',
         guardian_email: res.student.guardian_email || '',
       };
-      editStudentForm.setInitialValues(studentVals);
-      editStudentForm.setValues(studentVals);
-      editStudentForm.resetDirty();
+      editStudentFormRef.current.setInitialValues(studentVals);
+      editStudentFormRef.current.setValues(studentVals);
+      editStudentFormRef.current.resetDirty();
     } catch (err: any) {
       setError(err.message || 'Failed to load student record details.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [studentId]);
 
-  const loadClasses = async () => {
+  const loadClasses = useCallback(async () => {
     try {
       const res = await api.getClasses();
       setClasses(res.classes || []);
     } catch (err) {
       console.error('Failed to load classes for edit:', err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadStudent();
+      void loadClasses();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadStudent, loadClasses, reloadSeq]);
 
   const handleEditSubmit = editStudentForm.onSubmit(async (transformedValues) => {
     try {
@@ -578,7 +576,7 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
       setEditError(null);
       await api.updateStudent(studentId, transformedValues);
       setIsEditing(false);
-      await loadStudent();
+      setReloadSeq((n) => n + 1);
       if (onStudentUpdated) onStudentUpdated();
     } catch (err: any) {
       setEditError(err.message || 'Failed to save student record updates.');
@@ -588,12 +586,17 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
   });
 
   const calculateAge = (dobString: string) => {
-    if (!dobString) return '';
-    const birthDate = new Date(dobString);
-    const today = new Date();
-    let age = today.getFullYear() - birthDate.getFullYear();
-    const m = today.getMonth() - birthDate.getMonth();
-    if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+    const dobMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(dobString || '');
+    const todayMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(todayStr || '');
+    if (!dobMatch || !todayMatch) return '';
+    const by = Number(dobMatch[1]);
+    const bm = Number(dobMatch[2]);
+    const bd = Number(dobMatch[3]);
+    const ty = Number(todayMatch[1]);
+    const tm = Number(todayMatch[2]);
+    const td = Number(todayMatch[3]);
+    let age = ty - by;
+    if (tm < bm || (tm === bm && td < bd)) {
       age--;
     }
     return age > 0 ? `${age} Years` : '';
@@ -625,7 +628,6 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
 
   const { student, attendance } = data;
   const attRate = attendance?.attendanceRate !== undefined ? attendance.attendanceRate : 100;
-  const isFemale = student.gender === 'Female';
 
   if (isEditing) {
     return (
@@ -937,7 +939,7 @@ export const StudentFullView: React.FC<StudentFullViewProps> = ({
             <span>Print Student Dossier</span>
           </button>
 
-          {user?.role === 'admin' && (
+          {(user?.role === 'admin' || user?.role === 'super_admin') && (
             <button
               type="button"
               onClick={() => {

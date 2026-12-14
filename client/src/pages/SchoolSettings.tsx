@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   School,
   Clock,
@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Layers,
   Calendar,
+  CalendarDays,
   Edit2,
   X
 } from 'lucide-react';
@@ -44,7 +45,8 @@ import {
 import { useForm, isNotEmpty, isEmail } from '@mantine/form';
 import { api } from '../api/client';
 import { useToast } from '../ui';
-import { ErrorState, PageContainer } from '../ui/mantine';
+import { ErrorState, PageContainer, ConfirmModal } from '../ui/mantine';
+import { SchoolCalendarManager } from '../components/SchoolCalendarManager';
 
 interface SchoolSettingsProps {
   user: any;
@@ -108,13 +110,13 @@ function computePeriodDuration(start: string, end: string): string {
 
 export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate }) => {
   const toast = useToast();
-  const isAdmin = user?.role === 'admin';
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
 
   const [activeTab, setActiveTab] = useState<string | null>('profile');
   const [loadingProfile, setLoadingProfile] = useState<boolean>(true);
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
-  const savedProfileRef = useRef<any>(null);
+  const [savedProfile, setSavedProfile] = useState<any>(null);
 
   // Timetable State
   const [selectedDay, setSelectedDay] = useState<string>('monday');
@@ -128,6 +130,7 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
   const [copyModalOpen, setCopyModalOpen] = useState<boolean>(false);
   const [targetDays, setTargetDays] = useState<string[]>([]);
   const [copyingSchedule, setCopyingSchedule] = useState<boolean>(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState<boolean>(false);
 
   // Mantine Form for School Profile & Metadata (uncontrolled mode)
   const profileForm = useForm({
@@ -170,8 +173,15 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
     }
   });
 
+  const profileFormRef = useRef(profileForm);
+  const toastRef = useRef(toast);
+  useEffect(() => {
+    profileFormRef.current = profileForm;
+    toastRef.current = toast;
+  });
+
   // Fetch School Profile
-  const fetchProfile = async () => {
+  const fetchProfile = useCallback(async () => {
     try {
       setLoadingProfile(true);
       const res = await api.getSchoolProfile();
@@ -200,28 +210,28 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
           medium: res.profile.medium || 'Tamil / English',
           supported_grades: res.profile.supported_grades || 'Grades 6–13'
         };
-        profileForm.setValues(vals);
-        savedProfileRef.current = vals;
-        profileForm.resetDirty();
+        profileFormRef.current.setValues(vals);
+        setSavedProfile(vals);
+        profileFormRef.current.resetDirty();
         setIsEditingProfile(false);
       }
     } catch (err: any) {
-      toast.showError('Failed to load school profile: ' + (err.message || 'Network error'));
+      toastRef.current.showError('Failed to load school profile: ' + (err.message || 'Network error'));
     } finally {
       setLoadingProfile(false);
     }
-  };
+  }, []);
 
   const handleCancelEditProfile = () => {
-    if (savedProfileRef.current) {
-      profileForm.setValues(savedProfileRef.current);
+    if (savedProfile) {
+      profileForm.setValues(savedProfile);
     }
     profileForm.resetDirty();
     setIsEditingProfile(false);
   };
 
   // Fetch Daily Timetable Schedules
-  const fetchTimetables = async () => {
+  const fetchTimetables = useCallback(async () => {
     try {
       setLoadingTimetable(true);
       const res = await api.getTimetableSchedules();
@@ -231,11 +241,11 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
         setIsEditingTimetable(false);
       }
     } catch (err: any) {
-      toast.showError('Failed to load timetable schedules: ' + (err.message || 'Network error'));
+      toastRef.current.showError('Failed to load timetable schedules: ' + (err.message || 'Network error'));
     } finally {
       setLoadingTimetable(false);
     }
-  };
+  }, []);
 
   const handleCancelEditTimetable = () => {
     if (savedSchedulesRef.current && savedSchedulesRef.current[selectedDay]) {
@@ -261,11 +271,13 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
   };
 
   useEffect(() => {
-    if (isAdmin) {
-      fetchProfile();
-      fetchTimetables();
-    }
-  }, [isAdmin]);
+    if (!isAdmin) return;
+    const timer = setTimeout(() => {
+      void fetchProfile();
+      void fetchTimetables();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isAdmin, fetchProfile, fetchTimetables]);
 
   // Handle Save School Profile
   const handleSaveProfile = async (values: typeof profileForm.values) => {
@@ -274,7 +286,7 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
       const res = await api.updateSchoolProfile(values);
       if (res?.success) {
         toast.showSuccess('School profile and institutional metadata saved successfully!');
-        savedProfileRef.current = { ...values };
+        setSavedProfile({ ...values });
         profileForm.resetDirty();
         setIsEditingProfile(false);
       }
@@ -554,17 +566,17 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
   };
 
   // Reset Day to Default
-  const handleResetDay = async () => {
-    const dayLabel = DAYS_OF_WEEK.find((d) => d.value === selectedDay)?.label || selectedDay;
-    if (!confirm(`Are you sure you want to reset the timetable schedule for ${dayLabel} to official standard defaults?`)) {
-      return;
-    }
+  const handleResetDay = () => {
+    setResetConfirmOpen(true);
+  };
 
+  const confirmResetDay = async () => {
     try {
       setSavingTimetable(true);
       const res = await api.resetTimetableSchedule({ day: selectedDay });
       if (res?.success) {
         toast.showSuccess(res.message);
+        setResetConfirmOpen(false);
         fetchTimetables();
       }
     } catch (err: any) {
@@ -638,6 +650,13 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
               style={{ fontWeight: 600, fontSize: '0.95rem' }}
             >
               Daily Timetables & Period Schedules
+            </Tabs.Tab>
+            <Tabs.Tab
+              value="calendar"
+              leftSection={<CalendarDays size={16} />}
+              style={{ fontWeight: 600, fontSize: '0.95rem' }}
+            >
+              Yearly School Calendar
             </Tabs.Tab>
           </Tabs.List>
 
@@ -1314,6 +1333,10 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
               </Stack>
             </Paper>
           </Tabs.Panel>
+
+          <Tabs.Panel value="calendar">
+            <SchoolCalendarManager />
+          </Tabs.Panel>
         </Tabs>
       </div>
 
@@ -1387,6 +1410,18 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
           </Group>
         </Stack>
       </Modal>
+
+      <ConfirmModal
+        opened={resetConfirmOpen}
+        onClose={() => setResetConfirmOpen(false)}
+        onConfirm={confirmResetDay}
+        title="Reset Day Schedule"
+        message={`Are you sure you want to reset the timetable schedule for ${DAYS_OF_WEEK.find((d) => d.value === selectedDay)?.label || selectedDay} to official standard defaults?`}
+        confirmLabel="Reset Schedule"
+        confirmColor="statusRed"
+        loading={savingTimetable}
+        icon={<AlertTriangle size={18} color="#d97706" />}
+      />
     </PageContainer>
   );
 };

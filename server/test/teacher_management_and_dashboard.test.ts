@@ -58,7 +58,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
     const passHash = bcrypt.hashSync('SectionHead123', salt);
     const shRes = db.prepare(`
       INSERT INTO users (username, email, password_hash, full_name, role, is_active, token_version)
-      VALUES ('section_head_user', 'head@kcc.lk', ?, 'Section Head Senior', 'class_teacher', 1, 1)
+      VALUES ('section_head_user', 'head@kcc.lk', ?, 'Section Head Senior', 'section_head', 1, 1)
     `).run(passHash);
     sectionHeadUserId = Number(shRes.lastInsertRowid);
 
@@ -139,7 +139,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
       full_name: 'M. S. Mohamed Fahim',
       username: 'fahim_teacher',
       email: 'fahim@kcc.lk',
-      role: 'class_teacher',
+      role: 'teacher',
       password: 'TeacherPassword123',
       is_active: 1
     };
@@ -158,13 +158,13 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
     assert.ok(data.success);
     assert.equal(data.teacher.username, 'fahim_teacher');
     assert.equal(data.teacher.email, 'fahim@kcc.lk');
-    assert.equal(data.teacher.role, 'class_teacher');
+    assert.equal(data.teacher.role, 'teacher');
 
     // Verify audit log
     const auditRow = db.prepare(`
-      SELECT * FROM audit_logs WHERE action = 'TEACHER_CREATE' AND entity_id = ?
+      SELECT * FROM audit_logs WHERE action = 'STAFF_CREATE' AND entity_id = ?
     `).get(String(data.teacher.id)) as any;
-    assert.ok(auditRow, 'Should create TEACHER_CREATE audit event');
+    assert.ok(auditRow, 'Should create STAFF_CREATE audit event');
   });
 
   it('4. Rejects duplicate username or email on teacher creation', async () => {
@@ -172,7 +172,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
       full_name: 'Duplicate Teacher',
       username: 'fahim_teacher', // already created above
       email: 'fahim_unique@kcc.lk',
-      role: 'class_teacher',
+      role: 'teacher',
       password: 'TeacherPassword123'
     };
 
@@ -185,7 +185,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
       body: JSON.stringify(duplicatePayload)
     });
 
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 409);
     const data = await res.json();
     assert.match(data.error, /already exists/i);
   });
@@ -203,7 +203,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
       body: JSON.stringify({
         full_name: 'M. S. Mohamed Fahim (Senior)',
         email: 'fahim_updated@kcc.lk',
-        role: 'subject_teacher',
+        role: 'teacher',
         is_active: 1
       })
     });
@@ -249,7 +249,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
     const contentType = res.headers.get('content-type');
     assert.ok(contentType?.includes('text/csv'), 'Content-Type must be text/csv');
     const text = await res.text();
-    assert.ok(text.includes('full_name,staff_id,email,role'), 'Must contain required header row');
+    assert.ok(text.includes('full_name,staff_id,email,phone_number,role,description'), 'Must contain required header row');
   });
 
   it('9. Formula injection defense sanitizes trigger characters', () => {
@@ -322,8 +322,8 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
     assert.ok(nasreen.password_hash.startsWith('$2'), 'Must have secure bcrypt placeholder hash');
 
     // Verify audit log
-    const audit = db.prepare("SELECT * FROM audit_logs WHERE action = 'TEACHER_BULK_IMPORT'").get() as any;
-    assert.ok(audit, 'Must create TEACHER_BULK_IMPORT audit log');
+    const audit = db.prepare("SELECT * FROM audit_logs WHERE action = 'STAFF_BULK_IMPORT'").get() as any;
+    assert.ok(audit, 'Must create STAFF_BULK_IMPORT audit log');
   });
 
   it('12. Inactive imported teacher cannot log in (returns 401)', async () => {

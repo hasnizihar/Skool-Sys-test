@@ -4,16 +4,10 @@ import {
   Phone,
   CheckCircle,
   AlertCircle,
-  Clock,
   Printer,
   ChevronLeft,
   ChevronRight,
   UserCheck,
-  FileSpreadsheet,
-  Users,
-  Search,
-  Filter,
-  RotateCcw,
   CalendarCheck,
   X
 } from 'lucide-react';
@@ -22,18 +16,17 @@ import {
   Badge,
   Button,
   Group,
-  Stack,
   Text,
   Title,
   SimpleGrid,
-  ScrollArea,
   Progress,
   Tooltip,
   Box
 } from '@mantine/core';
 import { api } from '../api/client';
 import { getColomboCivilDate } from '../utils/dateUtils';
-import { LoadingState, EmptyState } from '../ui/mantine';
+import { LoadingState } from '../ui/mantine';
+import { CalendarOverrideBanner } from '../components/CalendarOverrideBanner';
 import './attendanceReports.css';
 
 export const AttendanceReports: React.FC = () => {
@@ -52,75 +45,215 @@ export const AttendanceReports: React.FC = () => {
   // Monthly Report State
   const [classes, setClasses] = useState<any[]>([]);
   const [monthlyClassId, setMonthlyClassId] = useState<number | null>(null);
-  const [monthlyYear, setMonthlyYear] = useState<number>(2026);
-  const [monthlyMonth, setMonthlyMonth] = useState<number>(10);
+  const [monthlyYear, setMonthlyYear] = useState<number>(() => Number(getColomboCivilDate().slice(0, 4)));
+  const [monthlyMonth, setMonthlyMonth] = useState<number>(() => Number(getColomboCivilDate().slice(5, 7)));
   const [monthlyData, setMonthlyData] = useState<any | null>(null);
   const [loadingMonthly, setLoadingMonthly] = useState(false);
 
-  useEffect(() => {
-    loadClasses();
-    loadSections();
-  }, []);
-
-  const loadSections = async () => {
-    try {
-      const res = await api.getSections();
-      if (res?.sections) {
-        setSections(res.sections);
-      }
-    } catch (err) {
-      console.error('Failed to load sections:', err);
-    }
-  };
+  const [dailyCalendarOverride, setDailyCalendarOverride] = useState<any | null>(null);
+  const [monthlyCalendarOverrides, setMonthlyCalendarOverrides] = useState<Record<string, any>>({});
 
   useEffect(() => {
-    if (activeTab === 'daily') {
-      loadDailyReport(selectedDate);
-    }
+    if (activeTab !== 'daily') return;
+    let cancelled = false;
+    api.getSchoolCalendarDate(selectedDate)
+      .then((res) => {
+        if (!cancelled) {
+          setDailyCalendarOverride(res?.override || res?.context?.calendarOverride || null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDailyCalendarOverride(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab, selectedDate]);
 
   useEffect(() => {
-    if (activeTab === 'monthly' && monthlyClassId) {
-      loadMonthlyReport(monthlyClassId, monthlyYear, monthlyMonth);
-    }
-  }, [activeTab, monthlyClassId, monthlyYear, monthlyMonth]);
+    if (activeTab !== 'monthly') return;
+    let cancelled = false;
+    api.getSchoolCalendar({ year: monthlyYear, month: monthlyMonth })
+      .then((res) => {
+        if (cancelled) return;
+        const map: Record<string, any> = {};
+        (res?.overrides || []).forEach((ov: any) => {
+          if (ov?.calendar_date) {
+            map[ov.calendar_date] = ov;
+          }
+        });
+        setMonthlyCalendarOverrides(map);
+      })
+      .catch(() => {
+        if (!cancelled) setMonthlyCalendarOverrides({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, monthlyYear, monthlyMonth]);
 
-  const loadClasses = async () => {
-    try {
-      const res = await api.getClasses();
-      const cls = res.classes || [];
-      setClasses(cls);
-      if (cls.length > 0 && !monthlyClassId) {
-        setMonthlyClassId(cls[0].id);
+  useEffect(() => {
+    let cancelled = false;
+    api.getClasses()
+      .then((res) => {
+        if (cancelled) return;
+        const cls = res.classes || [];
+        setClasses(cls);
+        setMonthlyClassId((prev) => prev || (cls.length > 0 ? cls[0].id : null));
+      })
+      .catch((err) => {
+        console.error('Failed to load classes:', err);
+      });
+
+    api.getSections()
+      .then((res) => {
+        if (!cancelled && res?.sections) {
+          setSections(res.sections);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load sections:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'daily') return;
+    let cancelled = false;
+    const timer = setTimeout(() => setLoadingDaily(true), 0);
+    api.getDailyAttendanceReport(selectedDate)
+      .then((res) => {
+        if (!cancelled) setDailyData(res);
+      })
+      .catch((err) => {
+        console.error('Failed to load daily report:', err);
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        if (!cancelled) setLoadingDaily(false);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeTab, selectedDate]);
+
+  // Dynamic list of unique grades derived from classes
+  const dailyClasses = dailyData?.classes;
+  const availableGrades = useMemo(() => {
+    const gradeSet = new Set<number>();
+    const targetClasses =
+      selectedSection === 'all'
+        ? classes
+        : classes.filter((c) => String(c.section_id) === String(selectedSection));
+
+    targetClasses.forEach((c) => {
+      if (c.grade !== undefined && c.grade !== null) {
+        gradeSet.add(Number(c.grade));
       }
-    } catch (err) {
-      console.error('Failed to load classes:', err);
-    }
-  };
+    });
 
-  const loadDailyReport = async (date: string) => {
-    try {
-      setLoadingDaily(true);
-      const res = await api.getDailyAttendanceReport(date);
-      setDailyData(res);
-    } catch (err) {
-      console.error('Failed to load daily report:', err);
-    } finally {
-      setLoadingDaily(false);
+    if (dailyClasses) {
+      dailyClasses.forEach((c: any) => {
+        const classInfo = classes.find((cl) => cl.id === c.class_id);
+        const secId = c.section_id ?? classInfo?.section_id;
+        if (selectedSection === 'all' || String(secId) === String(selectedSection)) {
+          const g = c.grade ?? classInfo?.grade;
+          if (g !== undefined && g !== null) {
+            gradeSet.add(Number(g));
+          }
+        }
+      });
     }
-  };
 
-  const loadMonthlyReport = async (classId: number, year: number, month: number) => {
-    try {
-      setLoadingMonthly(true);
-      const res = await api.getMonthlyAttendanceReport(classId, year, month);
-      setMonthlyData(res);
-    } catch (err) {
-      console.error('Failed to load monthly report:', err);
-    } finally {
-      setLoadingMonthly(false);
-    }
-  };
+    return Array.from(gradeSet).sort((a, b) => a - b);
+  }, [classes, dailyClasses, selectedSection]);
+
+  const effectiveGrade =
+    selectedGrade !== 'all' && availableGrades.length > 0 && !availableGrades.includes(Number(selectedGrade))
+      ? 'all'
+      : selectedGrade;
+
+  // Filtered classes based on section and grade filters
+  const filteredClasses = useMemo(() => {
+    if (!dailyClasses) return [];
+    return dailyClasses.filter((c: any) => {
+      const classInfo = classes.find((cl) => cl.id === c.class_id);
+      const secId = c.section_id ?? classInfo?.section_id;
+      const g = c.grade ?? classInfo?.grade;
+
+      if (selectedSection !== 'all' && String(secId) !== String(selectedSection)) {
+        return false;
+      }
+      if (effectiveGrade !== 'all' && String(g) !== String(effectiveGrade)) {
+        return false;
+      }
+      return true;
+    });
+  }, [dailyClasses, classes, selectedSection, effectiveGrade]);
+
+  // Filtered absent students based on section and grade filters
+  const dailyAbsentStudents = dailyData?.absentStudents;
+  const filteredAbsentStudents = useMemo(() => {
+    if (!dailyAbsentStudents) return [];
+    return dailyAbsentStudents.filter((st: any) => {
+      const classInfo = classes.find((cl) => cl.name === st.class_name || cl.id === st.class_id);
+      const secId = st.section_id ?? classInfo?.section_id;
+      const g = st.grade ?? classInfo?.grade;
+
+      if (selectedSection !== 'all' && String(secId) !== String(selectedSection)) {
+        return false;
+      }
+      if (effectiveGrade !== 'all' && String(g) !== String(effectiveGrade)) {
+        return false;
+      }
+      return true;
+    });
+  }, [dailyAbsentStudents, classes, selectedSection, effectiveGrade]);
+
+  // Monthly classes filtered by section and grade
+  const monthlyFilteredClasses = useMemo(() => {
+    return classes.filter((c) => {
+      if (selectedSection !== 'all' && String(c.section_id) !== String(selectedSection)) {
+        return false;
+      }
+      if (effectiveGrade !== 'all' && String(c.grade) !== String(effectiveGrade)) {
+        return false;
+      }
+      return true;
+    });
+  }, [classes, selectedSection, effectiveGrade]);
+
+  const effectiveMonthlyClassId = useMemo(() => {
+    if (monthlyFilteredClasses.length === 0) return monthlyClassId;
+    return monthlyFilteredClasses.some((c) => c.id === monthlyClassId)
+      ? monthlyClassId
+      : monthlyFilteredClasses[0].id;
+  }, [monthlyFilteredClasses, monthlyClassId]);
+
+  useEffect(() => {
+    if (activeTab !== 'monthly' || !effectiveMonthlyClassId) return;
+    let cancelled = false;
+    const timer = setTimeout(() => setLoadingMonthly(true), 0);
+    api.getMonthlyAttendanceReport(effectiveMonthlyClassId, monthlyYear, monthlyMonth)
+      .then((res) => {
+        if (!cancelled) setMonthlyData(res);
+      })
+      .catch((err) => {
+        console.error('Failed to load monthly report:', err);
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        if (!cancelled) setLoadingMonthly(false);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeTab, effectiveMonthlyClassId, monthlyYear, monthlyMonth]);
 
   const shiftDate = (days: number) => {
     const [y, m, d] = selectedDate.split('-').map(Number);
@@ -136,101 +269,6 @@ export const AttendanceReports: React.FC = () => {
   };
 
   const isToday = selectedDate === getColomboCivilDate();
-
-  // Dynamic list of unique grades derived from classes
-  const availableGrades = useMemo(() => {
-    const gradeSet = new Set<number>();
-    const targetClasses =
-      selectedSection === 'all'
-        ? classes
-        : classes.filter((c) => String(c.section_id) === String(selectedSection));
-
-    targetClasses.forEach((c) => {
-      if (c.grade !== undefined && c.grade !== null) {
-        gradeSet.add(Number(c.grade));
-      }
-    });
-
-    if (dailyData?.classes) {
-      dailyData.classes.forEach((c: any) => {
-        const classInfo = classes.find((cl) => cl.id === c.class_id);
-        const secId = c.section_id ?? classInfo?.section_id;
-        if (selectedSection === 'all' || String(secId) === String(selectedSection)) {
-          const g = c.grade ?? classInfo?.grade;
-          if (g !== undefined && g !== null) {
-            gradeSet.add(Number(g));
-          }
-        }
-      });
-    }
-
-    return Array.from(gradeSet).sort((a, b) => a - b);
-  }, [classes, dailyData?.classes, selectedSection]);
-
-  // Reset selectedGrade if selected section doesn't have it
-  useEffect(() => {
-    if (selectedGrade !== 'all' && availableGrades.length > 0 && !availableGrades.includes(Number(selectedGrade))) {
-      setSelectedGrade('all');
-    }
-  }, [availableGrades, selectedGrade]);
-
-  // Filtered classes based on section and grade filters
-  const filteredClasses = useMemo(() => {
-    if (!dailyData?.classes) return [];
-    return dailyData.classes.filter((c: any) => {
-      const classInfo = classes.find((cl) => cl.id === c.class_id);
-      const secId = c.section_id ?? classInfo?.section_id;
-      const g = c.grade ?? classInfo?.grade;
-
-      if (selectedSection !== 'all' && String(secId) !== String(selectedSection)) {
-        return false;
-      }
-      if (selectedGrade !== 'all' && String(g) !== String(selectedGrade)) {
-        return false;
-      }
-      return true;
-    });
-  }, [dailyData?.classes, classes, selectedSection, selectedGrade]);
-
-  // Filtered absent students based on section and grade filters
-  const filteredAbsentStudents = useMemo(() => {
-    if (!dailyData?.absentStudents) return [];
-    return dailyData.absentStudents.filter((st: any) => {
-      const classInfo = classes.find((cl) => cl.name === st.class_name || cl.id === st.class_id);
-      const secId = st.section_id ?? classInfo?.section_id;
-      const g = st.grade ?? classInfo?.grade;
-
-      if (selectedSection !== 'all' && String(secId) !== String(selectedSection)) {
-        return false;
-      }
-      if (selectedGrade !== 'all' && String(g) !== String(selectedGrade)) {
-        return false;
-      }
-      return true;
-    });
-  }, [dailyData?.absentStudents, classes, selectedSection, selectedGrade]);
-
-  // Monthly classes filtered by section and grade
-  const monthlyFilteredClasses = useMemo(() => {
-    return classes.filter((c) => {
-      if (selectedSection !== 'all' && String(c.section_id) !== String(selectedSection)) {
-        return false;
-      }
-      if (selectedGrade !== 'all' && String(c.grade) !== String(selectedGrade)) {
-        return false;
-      }
-      return true;
-    });
-  }, [classes, selectedSection, selectedGrade]);
-
-  useEffect(() => {
-    if (monthlyFilteredClasses.length > 0) {
-      const exists = monthlyFilteredClasses.some((c) => c.id === monthlyClassId);
-      if (!exists) {
-        setMonthlyClassId(monthlyFilteredClasses[0].id);
-      }
-    }
-  }, [monthlyFilteredClasses, monthlyClassId]);
 
   // Calculate daily totals based on filtered classes
   let totalEnrolled = 0;
@@ -376,7 +414,7 @@ export const AttendanceReports: React.FC = () => {
                   <label className="reports-control-label">Grade</label>
                   <select
                     className="form-select reports-select"
-                    value={selectedGrade}
+                    value={effectiveGrade}
                     onChange={(e) => setSelectedGrade(e.target.value)}
                     aria-label="Filter by Grade"
                   >
@@ -430,7 +468,7 @@ export const AttendanceReports: React.FC = () => {
                 <label className="reports-control-label">Grade</label>
                 <select
                   className="form-select reports-select"
-                  value={selectedGrade}
+                  value={effectiveGrade}
                   onChange={(e) => setSelectedGrade(e.target.value)}
                   aria-label="Filter by Grade"
                 >
@@ -464,7 +502,7 @@ export const AttendanceReports: React.FC = () => {
                 <label className="reports-control-label">Select Class</label>
                 <select
                   className="form-select reports-select"
-                  value={monthlyClassId || ''}
+                  value={effectiveMonthlyClassId || ''}
                   onChange={(e) => setMonthlyClassId(Number(e.target.value))}
                 >
                   {monthlyFilteredClasses.length === 0 ? (
@@ -517,6 +555,11 @@ export const AttendanceReports: React.FC = () => {
 
       {activeTab === 'daily' && (
         <>
+          {dailyCalendarOverride && (
+            <Box mb="md">
+              <CalendarOverrideBanner override={dailyCalendarOverride} mode="report" />
+            </Box>
+          )}
           {loadingDaily ? (
             <LoadingState message="Compiling daily attendance report..." minHeight={200} />
           ) : (
@@ -764,11 +807,30 @@ export const AttendanceReports: React.FC = () => {
           <div className="reports-card-header">
             <div>
               <h3 className="reports-card-title">
-                Monthly Attendance Register — {classes.find((c) => c.id === monthlyClassId)?.name}
+                Monthly Attendance Register — {classes.find((c) => c.id === effectiveMonthlyClassId)?.name}
               </h3>
               <p className="reports-card-subtext">
                 Legend: <strong>P</strong> (Present) • <strong>A</strong> (Absent) • <strong>L</strong> (Late) • <strong>E</strong> (Excused)
               </p>
+              {Object.keys(monthlyCalendarOverrides).length > 0 && (
+                <Group gap={6} mt={6} wrap="wrap">
+                  {Object.values(monthlyCalendarOverrides).map((ov: any) => {
+                    const color =
+                      ov.day_type === 'holiday'
+                        ? 'red'
+                        : ov.day_type === 'exam_day'
+                          ? 'indigo'
+                          : ov.day_type === 'special_school_day'
+                            ? 'teal'
+                            : 'orange';
+                    return (
+                      <Badge key={ov.id || ov.calendar_date} color={color} variant="light" size="xs">
+                        {ov.calendar_date.slice(5)}: {ov.title}
+                      </Badge>
+                    );
+                  })}
+                </Group>
+              )}
             </div>
           </div>
 
@@ -781,11 +843,65 @@ export const AttendanceReports: React.FC = () => {
                   <tr>
                     <th style={{ width: 50 }}>Roll</th>
                     <th>Student Name</th>
-                    {monthlyData?.sessions?.map((sess: any) => (
-                      <th key={sess.id} style={{ textAlign: 'center', padding: '0.5rem 0.35rem', minWidth: 38 }}>
-                        {sess.date.slice(8)}
-                      </th>
-                    ))}
+                    {monthlyData?.sessions?.map((sess: any) => {
+                      const calOv = monthlyCalendarOverrides[sess.date];
+                      const ovBg =
+                        calOv?.day_type === 'holiday'
+                          ? '#fee2e2'
+                          : calOv?.day_type === 'exam_day'
+                            ? '#e0e7ff'
+                            : calOv?.day_type === 'special_school_day'
+                              ? '#ccfbf1'
+                              : calOv
+                                ? '#ffedd5'
+                                : undefined;
+                      const ovDot =
+                        calOv?.day_type === 'holiday'
+                          ? '#dc2626'
+                          : calOv?.day_type === 'exam_day'
+                            ? '#4f46e5'
+                            : calOv?.day_type === 'special_school_day'
+                              ? '#0d9488'
+                              : calOv
+                                ? '#ea580c'
+                                : undefined;
+                      const headerCell = (
+                        <th
+                          key={sess.id}
+                          style={{
+                            textAlign: 'center',
+                            padding: '0.5rem 0.35rem',
+                            minWidth: 38,
+                            backgroundColor: ovBg,
+                            borderBottom: ovDot ? `2px solid ${ovDot}` : undefined
+                          }}
+                        >
+                          <span>{sess.date.slice(8)}</span>
+                          {ovDot && (
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                width: 5,
+                                height: 5,
+                                borderRadius: '50%',
+                                backgroundColor: ovDot,
+                                marginLeft: 3,
+                                verticalAlign: 'super'
+                              }}
+                              aria-hidden="true"
+                            />
+                          )}
+                        </th>
+                      );
+
+                      return calOv ? (
+                        <Tooltip key={sess.id} label={`${calOv.title} (${calOv.is_school_day ? 'School Open' : 'School Closed'})`}>
+                          {headerCell}
+                        </Tooltip>
+                      ) : (
+                        headerCell
+                      );
+                    })}
                     <th style={{ textAlign: 'center' }}>% Present</th>
                   </tr>
                 </thead>

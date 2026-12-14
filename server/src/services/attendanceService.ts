@@ -7,6 +7,7 @@ import {
   ProblemDetails
 } from '../validation/attendanceValidation.js';
 import { logAuditTx } from '../utils/audit.js';
+import { isAdminRole } from '../middleware/auth.js';
 
 export interface AttendanceSubmissionSuccess {
   success: true;
@@ -70,10 +71,10 @@ export function processAttendanceSubmission(
   try {
     // 1. Inside-transaction authentication & active account revalidation
     const liveUser = db.prepare(
-      'SELECT id, username, role, is_active FROM users WHERE id = ?'
-    ).get(user.id) as { id: number; username: string; role: string; is_active: number } | undefined;
+      'SELECT id, username, role, is_active, account_status FROM users WHERE id = ?'
+    ).get(user.id) as { id: number; username: string; role: string; is_active: number; account_status: string } | undefined;
 
-    if (!liveUser || liveUser.is_active !== 1) {
+    if (!liveUser || liveUser.is_active !== 1 || liveUser.account_status !== 'verified') {
       throw new AttendanceServiceError(
         createProblemDetails(
           401,
@@ -116,7 +117,7 @@ export function processAttendanceSubmission(
     const academicYearId = classRow.academic_year_id;
 
     // 3. Inside-transaction class teacher authorization
-    if (liveUser.role !== 'admin') {
+    if (!isAdminRole(liveUser.role)) {
       const assignment = db.prepare(`
         SELECT id FROM teacher_assignments
         WHERE teacher_id = ? AND class_id = ? AND assignment_type = 'class_teacher'

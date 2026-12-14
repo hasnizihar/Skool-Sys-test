@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs';
 
 export interface TestFixtureData {
   dbPath: string;
+  superAdminUser: { id: number; username: string; email: string; password: string };
   adminUser: { id: number; username: string; password: string };
   classTeacher: { id: number; username: string; password: string; classId: number };
   subjectTeacher: { id: number; username: string; password: string; classId: number; subjectId: number };
@@ -38,9 +39,52 @@ export function setupIsolatedTestDb(): TestFixtureData {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('admin', 'class_teacher', 'subject_teacher')),
+      role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'section_head', 'teacher')),
       is_active INTEGER DEFAULT 1,
+      account_status TEXT NOT NULL DEFAULT 'verified'
+        CHECK(account_status IN ('pending_verification', 'verified', 'rejected', 'suspended')),
+      verified_by_user_id INTEGER REFERENCES users(id),
+      verified_at TEXT,
+      rejected_by_user_id INTEGER REFERENCES users(id),
+      rejected_at TEXT,
+      rejection_reason TEXT,
+      suspended_by_user_id INTEGER REFERENCES users(id),
+      suspended_at TEXT,
+      suspension_reason TEXT,
+      must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0, 1)),
+      last_login_at TEXT,
+      password_changed_at TEXT,
+      email_updated_at TEXT,
       token_version INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE staff_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      staff_id TEXT NOT NULL UNIQUE,
+      phone_number TEXT,
+      description TEXT,
+      designation TEXT,
+      qualifications TEXT,
+      joined_date TEXT,
+      date_of_birth TEXT,
+      address TEXT,
+      emergency_contact_name TEXT,
+      emergency_contact_phone TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE assignment_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id INTEGER,
+      target_label TEXT,
+      changed_by_user_id INTEGER REFERENCES users(id),
+      notes TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -107,13 +151,16 @@ export function setupIsolatedTestDb(): TestFixtureData {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       admission_no TEXT UNIQUE NOT NULL,
       full_name TEXT NOT NULL,
+      name_with_initials TEXT,
       calling_name TEXT NOT NULL,
       dob TEXT NOT NULL,
       gender TEXT NOT NULL CHECK(gender IN ('Male', 'Female', 'Other')),
       address TEXT,
       guardian_name TEXT NOT NULL,
       guardian_relation TEXT NOT NULL,
+      guardian_occupation TEXT,
       guardian_phone TEXT NOT NULL,
+      guardian_phone_2 TEXT,
       guardian_email TEXT,
       guardian_nic TEXT,
       emergency_contact TEXT,
@@ -141,9 +188,21 @@ export function setupIsolatedTestDb(): TestFixtureData {
       taken_by_user_id INTEGER REFERENCES users(id),
       status TEXT DEFAULT 'submitted' CHECK(status IN ('draft', 'submitted')),
       notes TEXT,
+      revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now')),
       UNIQUE(class_id, date)
+    );
+
+    CREATE TABLE IF NOT EXISTS attendance_sync_receipts (
+      client_mutation_id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      class_id INTEGER NOT NULL REFERENCES classes(id),
+      date TEXT NOT NULL,
+      payload_hash TEXT NOT NULL,
+      resulting_revision INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('applied', 'replayed')),
+      created_at TEXT DEFAULT (datetime('now'))
     );
 
     CREATE TABLE attendance_records (
@@ -254,24 +313,36 @@ export function setupIsolatedTestDb(): TestFixtureData {
   const yearId = 1;
 
   const salt = bcrypt.genSaltSync(8); // Fast salt for tests
+  const superAdminPass = 'SuperAdminTest123!';
   const adminPass = 'AdminTest123!';
   const teacherPass = 'TeacherTest123!';
   const deactPass = 'DeactTest123!';
 
   const insertUser = testDb.prepare(`
-    INSERT INTO users (username, email, password_hash, full_name, role, is_active)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO users (username, email, password_hash, full_name, role, is_active, account_status)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
 
-  const adminRes = insertUser.run('synth_admin', 'synth_admin@test.local', bcrypt.hashSync(adminPass, salt), 'Synthetic Admin', 'admin', 1);
-  const classTeacherRes = insertUser.run('synth_class_teacher', 'synth_ct@test.local', bcrypt.hashSync(teacherPass, salt), 'Synthetic Class Teacher', 'class_teacher', 1);
-  const subjectTeacherRes = insertUser.run('synth_subject_teacher', 'synth_st@test.local', bcrypt.hashSync(teacherPass, salt), 'Synthetic Subject Teacher', 'subject_teacher', 1);
-  const deactivatedRes = insertUser.run('synth_deactivated', 'synth_deact@test.local', bcrypt.hashSync(deactPass, salt), 'Synthetic Deactivated', 'class_teacher', 0);
+  const superAdminRes = insertUser.run('synth_super_admin', 'synth_superadmin@test.local', bcrypt.hashSync(superAdminPass, salt), 'Synthetic Super Admin', 'super_admin', 1, 'verified');
+  const adminRes = insertUser.run('synth_admin', 'synth_admin@test.local', bcrypt.hashSync(adminPass, salt), 'Synthetic Admin', 'admin', 1, 'verified');
+  const classTeacherRes = insertUser.run('synth_class_teacher', 'synth_ct@test.local', bcrypt.hashSync(teacherPass, salt), 'Synthetic Class Teacher', 'teacher', 1, 'verified');
+  const subjectTeacherRes = insertUser.run('synth_subject_teacher', 'synth_st@test.local', bcrypt.hashSync(teacherPass, salt), 'Synthetic Subject Teacher', 'teacher', 1, 'verified');
+  const deactivatedRes = insertUser.run('synth_deactivated', 'synth_deact@test.local', bcrypt.hashSync(deactPass, salt), 'Synthetic Deactivated', 'teacher', 0, 'suspended');
 
+  const superAdminId = Number(superAdminRes.lastInsertRowid);
   const adminId = Number(adminRes.lastInsertRowid);
   const classTeacherId = Number(classTeacherRes.lastInsertRowid);
   const subjectTeacherId = Number(subjectTeacherRes.lastInsertRowid);
   const deactivatedId = Number(deactivatedRes.lastInsertRowid);
+
+  const insertProfile = testDb.prepare(`
+    INSERT INTO staff_profiles (user_id, staff_id, phone_number, description)
+    VALUES (?, ?, ?, ?)
+  `);
+  insertProfile.run(adminId, 'SYNTH-ADM', '+94 77 000 0001', 'Synthetic Principal');
+  insertProfile.run(classTeacherId, 'SYNTH-CT', '+94 77 000 0002', 'Synthetic Class Teacher');
+  insertProfile.run(subjectTeacherId, 'SYNTH-ST', '+94 77 000 0003', 'Synthetic Subject Teacher');
+  insertProfile.run(deactivatedId, 'SYNTH-DEA', '+94 77 000 0004', 'Synthetic Deactivated Teacher');
 
   // Classes
   const insertClass = testDb.prepare(`
@@ -383,7 +454,7 @@ export function setupIsolatedTestDb(): TestFixtureData {
     VALUES (?, ?, ?, ?, 'confirmed', 'core_compulsory', ?, datetime('now'))
   `).run(stuAId, subjectId, classAId, yearId, adminId);
 
-  // Stamp verified disposable fixture marker
+  // Stamp verified disposable fixture marker and set schema version V10 so test fixtures stay intact
   testDb.exec(`
     CREATE TABLE IF NOT EXISTS _skoolsys_disposable_marker (
       marker_id TEXT PRIMARY KEY,
@@ -394,12 +465,14 @@ export function setupIsolatedTestDb(): TestFixtureData {
     );
     INSERT OR REPLACE INTO _skoolsys_disposable_marker (marker_id, created_at, environment, disposable_token, disclaimer)
     VALUES ('primary_marker', datetime('now'), 'test', 'DISPOSABLE_ISOLATED_TEST_FIXTURE', 'AUTHORIZED_DISPOSABLE_DEMO_OR_SYNTHETIC_FIXTURE_ONLY');
+    PRAGMA user_version = 10;
   `);
 
   testDb.close();
 
   return {
     dbPath,
+    superAdminUser: { id: superAdminId, username: 'synth_super_admin', email: 'synth_superadmin@test.local', password: superAdminPass },
     adminUser: { id: adminId, username: 'synth_admin', password: adminPass },
     classTeacher: { id: classTeacherId, username: 'synth_class_teacher', password: teacherPass, classId: classAId },
     subjectTeacher: { id: subjectTeacherId, username: 'synth_subject_teacher', password: teacherPass, classId: classAId, subjectId },

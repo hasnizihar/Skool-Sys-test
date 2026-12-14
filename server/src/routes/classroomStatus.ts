@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db/database.js';
-import { requireAuth, requireRole, canAccessSection } from '../middleware/auth.js';
+import { requireAuth, requireRole, canAccessSection, isAdminRole } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
 import { getColomboCivilDate, isValidCivilDate } from '../utils/dateUtils.js';
 import {
@@ -53,7 +53,7 @@ router.get('/overview', requireAuth, (req, res) => {
     const context = resolveActivePeriodContext(overrideDate, overridePeriod, customTime);
     const activeDate = context.schoolDate;
 
-    const isSchoolEnded = context.state === 'after_school' || context.state === 'weekend';
+    const isSchoolEnded = context.state === 'after_school' || context.state === 'weekend' || context.state === 'holiday';
 
     const liveCtx = overridePeriod !== undefined
       ? resolveActivePeriodContext(overrideDate, undefined, customTime)
@@ -81,7 +81,7 @@ router.get('/overview', requireAuth, (req, res) => {
       ORDER BY name ASC
     `).all() as any[];
 
-    const visibleSections = user.role === 'admin'
+    const visibleSections = isAdminRole(user.role)
       ? allSections
       : allSections.filter((s: any) => canAccessSection(user, s.id));
 
@@ -154,7 +154,7 @@ router.get('/overview', requireAuth, (req, res) => {
 
     // For Principal: report any unassigned classes (section_id IS NULL)
     let unassignedClasses: any[] = [];
-    if (user.role === 'admin') {
+    if (isAdminRole(user.role)) {
       const unassigned = db.prepare(`
         SELECT c.id, c.name, c.grade, c.class_teacher_id,
                u.full_name as class_teacher_name
@@ -248,7 +248,7 @@ router.post('/record', requireAuth, (req, res) => {
   }
 
   // 3. Authorization Check
-  if (user.role !== 'admin') {
+  if (!isAdminRole(user.role)) {
     if (!cls.section_id || !canAccessSection(user, cls.section_id)) {
       res.status(403).json({
         error: 'Access denied. You are not authorized to record status for this section.',
@@ -423,7 +423,7 @@ router.get('/timetable', requireAuth, (req, res) => {
 // PUT /api/classroom-status/timetable
 // Configure official 9 teaching periods and break interval (Principal only)
 // ============================================================================
-router.put('/timetable', requireAuth, requireRole(['admin']), (req, res) => {
+router.put('/timetable', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   try {
     const result = updateTimetableConfig(req.body);
 
@@ -457,15 +457,36 @@ router.get('/history', requireAuth, (req, res) => {
   }
 
   const cId = Number(classId);
+  if (isNaN(cId) || cId <= 0) {
+    res.status(400).json({ error: 'Valid classId is required.' });
+    return;
+  }
+
   const cls = db.prepare('SELECT id, name, section_id FROM classes WHERE id = ?').get(cId) as any;
   if (!cls) {
     res.status(404).json({ error: 'Classroom not found.' });
     return;
   }
 
-  if (user.role !== 'admin' && (!cls.section_id || !canAccessSection(user, cls.section_id))) {
+  if (!isAdminRole(user.role) && (!cls.section_id || !canAccessSection(user, cls.section_id))) {
     res.status(403).json({ error: 'Access denied.' });
     return;
+  }
+
+  if (date !== undefined && date !== '') {
+    if (!isValidCivilDate(String(date))) {
+      res.status(400).json({ error: 'Invalid date parameter (expected YYYY-MM-DD).' });
+      return;
+    }
+  }
+
+  let periodNum: number | null = null;
+  if (period !== undefined && period !== '') {
+    periodNum = Number(period);
+    if (!Number.isInteger(periodNum) || periodNum < 1 || periodNum > 9) {
+      res.status(400).json({ error: 'Invalid period parameter (expected 1..9).' });
+      return;
+    }
   }
 
   try {
@@ -473,21 +494,21 @@ router.get('/history', requireAuth, (req, res) => {
       SELECT id, username, action, entity_type, entity_id, details, timestamp
       FROM audit_logs
       WHERE entity_type = 'classroom_period_statuses'
+        AND json_valid(details)
+        AND CAST(json_extract(details, '$.classId') AS INTEGER) = ?
     `;
-    const params: any[] = [];
+    const params: any[] = [cId];
 
     if (date) {
-      sql += ` AND details LIKE ?`;
-      params.push(`%"schoolDate":"${date}"%`);
+      sql += ` AND json_extract(details, '$.schoolDate') = ?`;
+      params.push(String(date));
     }
 
-    if (period) {
-      sql += ` AND details LIKE ?`;
-      params.push(`%"periodNumber":${Number(period)}%`);
+    if (periodNum !== null) {
+      sql += ` AND CAST(json_extract(details, '$.periodNumber') AS INTEGER) = ?`;
+      params.push(periodNum);
     }
 
-    sql += ` AND details LIKE ?`;
-    params.push(`%"classId":${cId}%`);
     sql += ` ORDER BY id DESC LIMIT 50`;
 
     const logs = db.prepare(sql).all(...params) as any[];

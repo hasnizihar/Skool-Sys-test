@@ -93,6 +93,49 @@
   width: 100%;
 }
 
+@media (max-width: 960px) {
+  .csm-period-ribbon-wrapper {
+    flex-wrap: wrap;
+    gap: 0.65rem;
+  }
+}
+
+.csm-next-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 34px;
+  padding: 0 0.85rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-color, #e2e8f0);
+  background-color: var(--bg-subtle, #f8fafc);
+  color: var(--text-muted, #475569);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.csm-countdown-label {
+  font-weight: 600;
+}
+
+.csm-countdown-timer {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary, #2563eb);
+  letter-spacing: 0.02em;
+}
+
+.csm-next-countdown.urgent {
+  background-color: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.csm-next-countdown.urgent .csm-countdown-timer {
+  color: #b45309;
+}
+
 .csm-period-bar-container {
   display: flex;
   align-items: center;
@@ -458,21 +501,22 @@
 /* Classroom Grid inside Bento Cards */
 .csm-classroom-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-  gap: 0.6rem;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 0.65rem;
   padding: 0.85rem;
   flex: 1;
 }
 
 .csm-class-box {
   border-radius: 8px;
-  padding: 0.55rem 0.75rem;
+  padding: 0.65rem 0.75rem;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 0.25rem;
-  min-height: 46px;
-  border: 1px solid var(--border-color, #e2e8f0);
+  gap: 0.3rem;
+  min-height: 54px;
+  min-width: 0;
+  border: 1.5px solid var(--border-color, #e2e8f0);
   background: #ffffff;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
   position: relative;
@@ -486,17 +530,17 @@
 /* Status Appearance (Clear Assigned Colors) */
 .csm-class-box.teaching {
   background-color: #f0fdf4;
-  border-color: #bbf7d0;
+  border-color: #86efac;
 }
 
 .csm-class-box.not_teaching {
   background-color: #fef2f2;
-  border-color: #fecaca;
+  border-color: #fca5a5;
 }
 
 .csm-class-box.other_activity {
   background-color: #fffbeb;
-  border-color: #fef3c7;
+  border-color: #fcd34d;
 }
 
 .csm-class-box.pending {
@@ -519,7 +563,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
 }
 
 .csm-box-classname {
@@ -534,45 +579,6 @@
   font-size: 0.75rem;
   color: #64748b;
   font-weight: 500;
-}
-
-.csm-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.2rem 0.55rem;
-  border-radius: 9999px;
-  font-size: 0.725rem;
-  font-weight: 700;
-  text-transform: capitalize;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-}
-
-.csm-class-box.teaching .csm-status-pill {
-  background-color: #15803d;
-  color: #ffffff;
-}
-
-.csm-class-box.not_teaching .csm-status-pill {
-  background-color: #b91c1c;
-  color: #ffffff;
-}
-
-.csm-class-box.other_activity .csm-status-pill {
-  background-color: #b45309;
-  color: #ffffff;
-}
-
-.csm-class-box.school_ended .csm-status-pill {
-  background-color: #64748b;
-  color: #ffffff;
-}
-
-.csm-class-box.pending .csm-status-pill {
-  background-color: #f1f5f9;
-  color: #475569;
-  border: 1px solid #cbd5e1;
 }
 
 .csm-box-middle {
@@ -601,6 +607,18 @@
   border-top: 1px dashed rgba(0, 0, 0, 0.08);
   padding-top: 0.35rem;
   margin-top: auto;
+}
+
+.csm-section-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0.45rem 0.95rem;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-muted, #64748b);
+  background-color: var(--bg-subtle, #f8fafc);
+  border-top: 1px solid var(--border-color, #e2e8f0);
 }
 
 /* Unassigned Classes Section */
@@ -640,8 +658,12 @@
 }
 
 /* Dark Theme Adjustments */
-[data-theme="dark"] .csm-section-header {
+[data-theme="dark"] .csm-section-header,
+[data-theme="dark"] .csm-section-footer,
+[data-theme="dark"] .csm-next-countdown {
   background-color: #1e293b;
+  border-color: #334155;
+  color: #cbd5e1;
 }
 
 [data-theme="dark"] .csm-class-box.pending {

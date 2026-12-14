@@ -4,7 +4,8 @@ import {
   requireAuth,
   getUserAssignments,
   canManageClassAttendance,
-  canViewClassAttendance
+  canViewClassAttendance,
+  isAdminRole
 } from '../middleware/auth.js';
 import { getColomboCivilDate, isValidCivilDate } from '../utils/dateUtils.js';
 import {
@@ -261,16 +262,11 @@ router.get('/reports/daily', requireAuth, (req, res) => {
   let absents = absentStudents;
 
   // Record-level permission check: non-admin teachers only see reports for their assigned classes
-  if (req.user!.role !== 'admin') {
+  if (!isAdminRole(req.user!.role)) {
     const assignments = getUserAssignments(req.user!.id);
     const allowed = new Set(assignments.assignedClassIds);
     classes = classSummaries.filter((c: any) => allowed.has(Number(c.class_id)));
-    const classMap = new Map<string, number>();
-    classSummaries.forEach((c: any) => classMap.set(c.class_name, Number(c.class_id)));
-    absents = absentStudents.filter((st: any) => {
-      const cid = classMap.get(st.class_name);
-      return cid ? allowed.has(cid) : false;
-    });
+    absents = absentStudents.filter((st: any) => allowed.has(Number(st.class_id)));
   }
 
   res.json({

@@ -309,5 +309,42 @@ describe('School Settings & Daily Timetable Schedule Tests', () => {
       assert.equal(checkData.periods.length, 9);
       assert.equal(checkData.periods[0].name, 'Period 1');
     });
+
+    it('14. Saving or resetting daily schedules syncs live classroom timetable configuration', async () => {
+      // Force live timetable_settings back to unconfigured before testing SchoolSettings sync
+      db.prepare("INSERT OR REPLACE INTO timetable_settings (setting_key, setting_value) VALUES ('is_configured', '0')").run();
+
+      const customTuesday = [
+        { period_number: 1, name: 'Period 1', start_time: '07:45', end_time: '08:25', period_type: 'teaching', is_active: 1 },
+        { period_number: 2, name: 'Period 2', start_time: '08:25', end_time: '09:05', period_type: 'teaching', is_active: 1 },
+        { period_number: 3, name: 'Morning Break', start_time: '09:05', end_time: '09:25', period_type: 'interval', is_active: 1 },
+        { period_number: 4, name: 'Period 3', start_time: '09:25', end_time: '10:05', period_type: 'teaching', is_active: 1 }
+      ];
+
+      const saveRes = await server.request('/api/admin/settings/timetable-schedules/tuesday', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ periods: customTuesday })
+      });
+      assert.equal(saveRes.status, 200);
+
+      // Verify /api/classroom-status/context now sees live timetable configured
+      // Pick the next Tuesday dynamically so daily schedule resolution matches 'tuesday'
+      const probe = new Date(Date.UTC(2026, 5, 9)); // 2026-06-09 is Tuesday
+      assert.equal(probe.getUTCDay(), 2);
+
+      const ctxRes = await server.request('/api/classroom-status/context?date=2026-06-09&time=08:00', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(ctxRes.status, 200);
+      const ctxData = await ctxRes.json();
+      assert.equal(ctxData.context.configured, true);
+      assert.equal(ctxData.context.state, 'active');
+      assert.equal(ctxData.context.periodNumber, 1);
+      assert.ok(ctxData.context.availablePeriods.filter((p: any) => p.isTeaching).length >= 3);
+    });
   });
 });

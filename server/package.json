@@ -8,9 +8,9 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "tsx test/helpers/run_backend.ts",
-    "test:browser": "tsx --test test/attendance_browser_real.test.ts test/examination_browser_real.test.ts test/principal_walkthrough_browser_real.test.ts",
+    "test:browser": "tsx test/helpers/run_browser.ts",
     "test:browser:attendance": "tsx --test test/attendance_browser_real.test.ts",
-    "test:browser:exam": "tsx --test test/examination_browser_real.test.ts",
+    "test:browser:full": "tsx --test test/full_system_browser_real.test.ts",
     "test:browser:walkthrough": "tsx --test test/principal_walkthrough_browser_real.test.ts",
     "test:all": "tsx --test test/**/*.test.ts",
     "start": "node dist/index.js",
@@ -21,6 +21,7 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.2"
   },
   "devDependencies": {

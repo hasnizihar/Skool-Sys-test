@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { WifiOff, Wifi, RefreshCw, AlertTriangle, AlertCircle, CheckCircle, Trash2, X, ArrowLeft } from 'lucide-react';
 import {
   getPendingAttendanceQueue,
@@ -11,6 +11,7 @@ import {
 } from '../api/offlineQueue';
 import { getAuthToken, getCurrentUser, api, HttpError } from '../api/client';
 import { buildStudentDiffList, ConflictStudentDiff } from '../utils/conflictDiffUtils';
+import { ConfirmModal, showAppNotification } from '../ui/mantine';
 import './offlineBanner.css';
 
 export const OfflineBanner: React.FC = () => {
@@ -22,6 +23,13 @@ export const OfflineBanner: React.FC = () => {
   const [showStaleModal, setShowStaleModal] = useState(false);
   const [reauthorizingId, setReauthorizingId] = useState<string | null>(null);
   const [staleError, setStaleError] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    confirmColor?: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   // Active per-student discrepancy review state for aged/stale mutations
   const [activeStaleReview, setActiveStaleReview] = useState<{
@@ -34,9 +42,9 @@ export const OfflineBanner: React.FC = () => {
   } | null>(null);
 
   const currentUser = getCurrentUser();
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin';
 
-  const checkQueue = async () => {
+  const checkQueue = useCallback(async () => {
     if (!currentUser?.id) {
       setPendingQueue([]);
       setQuarantinedItems([]);
@@ -50,29 +58,9 @@ export const OfflineBanner: React.FC = () => {
     } catch {
       // Ignore IDB errors during early boot
     }
-  };
-
-  useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      handleAutoSync();
-    };
-    const handleOffline = () => setIsOnline(false);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    checkQueue();
-
-    const interval = setInterval(checkQueue, 4000);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      clearInterval(interval);
-    };
   }, [currentUser?.id]);
 
-  const handleAutoSync = async () => {
+  const handleAutoSync = useCallback(async () => {
     const token = getAuthToken();
     if (!token || !currentUser?.id) return;
     try {
@@ -88,12 +76,35 @@ export const OfflineBanner: React.FC = () => {
     } finally {
       setIsSyncing(false);
     }
-  };
+  }, [currentUser?.id, checkQueue]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      handleAutoSync();
+    };
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    const initialTimer = setTimeout(() => {
+      void checkQueue();
+    }, 0);
+
+    const interval = setInterval(checkQueue, 4000);
+
+    return () => {
+      clearTimeout(initialTimer);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      clearInterval(interval);
+    };
+  }, [checkQueue, handleAutoSync]);
 
   const handleManualSync = async () => {
     const token = getAuthToken();
     if (!token || !currentUser?.id) {
-      alert('Please log in to synchronize offline attendance.');
+      showAppNotification.warning('Authentication Required', 'Please log in to synchronize offline attendance.');
       return;
     }
     try {
@@ -106,7 +117,7 @@ export const OfflineBanner: React.FC = () => {
       setTimeout(() => setLastSyncMsg(null), 6000);
       checkQueue();
     } catch (err: any) {
-      alert(`Sync failed: ${err.message}`);
+      showAppNotification.error('Sync Failed', err.message);
     } finally {
       setIsSyncing(false);
     }
@@ -280,63 +291,74 @@ export const OfflineBanner: React.FC = () => {
     }
   };
 
-  const handleDiscardStale = async (clientMutationId: string) => {
-    if (confirm('Are you sure you want to discard this aged offline register? This cannot be undone.')) {
-      await removePendingItem(clientMutationId);
-      if (activeStaleReview?.item.clientMutationId === clientMutationId) {
-        setActiveStaleReview(null);
+  const handleDiscardStale = (clientMutationId: string) => {
+    setConfirmState({
+      title: 'Discard Aged Offline Register',
+      message: 'Are you sure you want to discard this aged offline register? This cannot be undone.',
+      confirmLabel: 'Discard',
+      confirmColor: 'statusRed',
+      onConfirm: async () => {
+        await removePendingItem(clientMutationId);
+        if (activeStaleReview?.item.clientMutationId === clientMutationId) {
+          setActiveStaleReview(null);
+        }
+        await checkQueue();
       }
-      await checkQueue();
-    }
+    });
   };
 
   const handleExportQuarantined = (item: QuarantinedAttendanceItem) => {
     if (!isAdmin) {
-      alert('Access Denied: Only administrators are authorized to export unverified pupil attendance records.');
+      showAppNotification.error('Access Denied', 'Only administrators are authorized to export unverified pupil attendance records.');
       return;
     }
-    const confirmed = confirm(
-      `ADMINISTRATOR DATA EXPORT CONFIRMATION\n\nYou are exporting unverified legacy attendance data (ID: ${item.id}).\nExported records may contain pupil identification data.\n\nThis export is logged and must comply with KCC Student Data Protection Policy.\n\nProceed with export?`
-    );
-    if (!confirmed) return;
+    setConfirmState({
+      title: 'Administrator Data Export Confirmation',
+      message: `You are exporting unverified legacy attendance data (ID: ${item.id}). Exported records may contain pupil identification data and must comply with KCC Student Data Protection Policy. Proceed with export?`,
+      confirmLabel: 'Export JSON',
+      confirmColor: 'refinedBlue',
+      onConfirm: () => {
+        console.info(`[AUDIT] Administrator ${currentUser?.username} (ID: ${currentUser?.id}) exported quarantined attendance record ${item.id} at ${new Date().toISOString()}`);
 
-    console.info(`[AUDIT] Administrator ${currentUser?.username} (ID: ${currentUser?.id}) exported quarantined attendance record ${item.id} at ${new Date().toISOString()}`);
+        const exportPayload = {
+          notice: 'KATTANKUDY CENTRAL COLLEGE NATIONAL SCHOOL — RESTRICTED AUDIT EXPORT',
+          confidentiality: 'STRICTLY CONFIDENTIAL — CONTAINS UNVERIFIED LEGACY ATTENDANCE DATA',
+          exportedBy: {
+            id: currentUser?.id,
+            username: currentUser?.username,
+            role: currentUser?.role
+          },
+          exportedAt: new Date().toISOString(),
+          quarantinedRecord: item
+        };
 
-    const exportPayload = {
-      notice: 'KATTANKUDY CENTRAL COLLEGE NATIONAL SCHOOL — RESTRICTED AUDIT EXPORT',
-      confidentiality: 'STRICTLY CONFIDENTIAL — CONTAINS UNVERIFIED LEGACY ATTENDANCE DATA',
-      exportedBy: {
-        id: currentUser?.id,
-        username: currentUser?.username,
-        role: currentUser?.role
-      },
-      exportedAt: new Date().toISOString(),
-      quarantinedRecord: item
-    };
-
-    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `quarantined-attendance-${item.id}-admin-export.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+        const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `quarantined-attendance-${item.id}-admin-export.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    });
   };
 
-  const handleDiscardQuarantined = async (id: string) => {
+  const handleDiscardQuarantined = (id: string) => {
     if (!isAdmin) {
-      alert('Access Denied: Only administrators are authorized to discard quarantined pupil records.');
+      showAppNotification.error('Access Denied', 'Only administrators are authorized to discard quarantined pupil records.');
       return;
     }
-    const confirmed = confirm(
-      `ADMINISTRATOR DATA DISPOSAL CONFIRMATION\n\nPermanently discard quarantined record ID: ${id}?\n\nThis action cannot be undone and will be recorded in the audit trail.\n\nConfirm permanent disposal?`
-    );
-    if (!confirmed) return;
-
-    console.info(`[AUDIT] Administrator ${currentUser?.username} (ID: ${currentUser?.id}) permanently discarded quarantined record ${id} at ${new Date().toISOString()}`);
-
-    await removeQuarantinedItem(id);
-    await checkQueue();
+    setConfirmState({
+      title: 'Administrator Data Disposal Confirmation',
+      message: `Permanently discard quarantined record ID: ${id}? This action cannot be undone and will be recorded in the audit trail.`,
+      confirmLabel: 'Confirm Permanent Disposal',
+      confirmColor: 'statusRed',
+      onConfirm: async () => {
+        console.info(`[AUDIT] Administrator ${currentUser?.username} (ID: ${currentUser?.id}) permanently discarded quarantined record ${id} at ${new Date().toISOString()}`);
+        await removeQuarantinedItem(id);
+        await checkQueue();
+      }
+    });
   };
 
   if (!currentUser) return null;
@@ -780,6 +802,20 @@ export const OfflineBanner: React.FC = () => {
           </div>
         </div>
       )}
+      <ConfirmModal
+        opened={Boolean(confirmState)}
+        onClose={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          await confirmState.onConfirm();
+          setConfirmState(null);
+        }}
+        title={confirmState?.title || 'Confirm Action'}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        confirmColor={confirmState?.confirmColor || 'refinedBlue'}
+        icon={<AlertTriangle size={18} color="#d97706" />}
+      />
     </>
   );
 };

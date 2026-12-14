@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db/database.js';
-import { requireAuth, requireRole, getUserAssignments } from '../middleware/auth.js';
+import { requireAuth, requireRole, getUserAssignments, isAdminRole, canAccessStudent } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
 import { recalculateClassRollNumbers, recalculateAllClasses } from '../services/rollNumberService.js';
 
@@ -20,8 +20,8 @@ router.get('/', requireAuth, (req, res) => {
   `;
   const params: any[] = [];
 
-  // Role Scoping: Teachers (both class and subject) only see students in their assigned classes
-  if (user.role !== 'admin') {
+  // Role Scoping: Non-admins only see students in their assigned classes
+  if (!isAdminRole(user.role)) {
     const assignments = getUserAssignments(user.id);
     if (assignments.assignedClassIds.length > 0) {
       const placeholders = assignments.assignedClassIds.map(() => '?').join(',');
@@ -87,13 +87,10 @@ router.get('/:id', requireAuth, (req, res) => {
     return;
   }
 
-  // Record-level permission check: non-admin teachers can only view students enrolled in their assigned classes
-  if (req.user!.role !== 'admin') {
-    const assignments = getUserAssignments(req.user!.id);
-    if (!student.class_id || !assignments.assignedClassIds.includes(student.class_id)) {
-      res.status(403).json({ error: 'Access denied. You are not assigned to teach this student.' });
-      return;
-    }
+  // Record-level permission check: non-admin staff can only view students in their authorized scope
+  if (!canAccessStudent(req.user!, studentId)) {
+    res.status(403).json({ error: 'Access denied. You are not assigned to teach this student.' });
+    return;
   }
 
   // Attendance stats for student
@@ -132,7 +129,7 @@ router.get('/:id', requireAuth, (req, res) => {
 
 
 // Create Student (Admin only)
-router.post('/', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const {
     admission_no,
     full_name,
@@ -194,49 +191,71 @@ router.post('/', requireAuth, requireRole(['admin']), (req, res) => {
     return;
   }
 
-  const insertStudent = db.prepare(`
-    INSERT INTO students (
-      admission_no, full_name, name_with_initials, calling_name, dob, gender, address,
-      guardian_name, guardian_relation, guardian_occupation, guardian_phone, guardian_phone_2, guardian_email,
-      status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')
-  `);
-
-  const result = insertStudent.run(
-    trimmedIndex,
-    full_name.trim(),
-    name_with_initials.trim(),
-    name_with_initials.trim().split(' ').pop() || full_name.split(' ')[0],
-    dob,
-    cleanGender,
-    address.trim(),
-    guardian_name.trim(),
-    guardian_relation?.trim() || 'Parent',
-    guardian_occupation?.trim() || null,
-    guardian_phone.trim(),
-    guardian_phone_2?.trim() || null,
-    guardian_email?.trim() || null
-  );
-
-  const newStudentId = Number(result.lastInsertRowid);
   const targetClassId = Number(class_id);
+  if (!Number.isInteger(targetClassId) || targetClassId <= 0) {
+    res.status(400).json({ error: 'Valid class_id is required.' });
+    return;
+  }
+  const targetClass = db.prepare('SELECT id FROM classes WHERE id = ?').get(targetClassId);
+  if (!targetClass) {
+    res.status(404).json({ error: `Class with ID ${targetClassId} does not exist.` });
+    return;
+  }
 
-  // Enroll in class
-  const enrollStmt = db.prepare(`
-    INSERT INTO enrollments (student_id, class_id, academic_year_id, status)
-    VALUES (?, ?, ?, 'enrolled')
-  `);
-  enrollStmt.run(newStudentId, targetClassId, currentYear.id);
+  let newStudentId: number;
+  let assignedRoll: number | undefined;
 
-  // Automatically compute and assign roll numbers (Boys then Girls by Index No)
-  recalculateClassRollNumbers(db, targetClassId, currentYear.id);
+  try {
+    db.exec('BEGIN IMMEDIATE;');
 
-  // Query assigned roll number
-  const assignedRoll = (
-    db
-      .prepare('SELECT roll_number FROM enrollments WHERE student_id = ? AND academic_year_id = ?')
-      .get(newStudentId, currentYear.id) as { roll_number: number }
-  )?.roll_number;
+    const insertStudent = db.prepare(`
+      INSERT INTO students (
+        admission_no, full_name, name_with_initials, calling_name, dob, gender, address,
+        guardian_name, guardian_relation, guardian_occupation, guardian_phone, guardian_phone_2, guardian_email,
+        status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')
+    `);
+
+    const result = insertStudent.run(
+      trimmedIndex,
+      full_name.trim(),
+      name_with_initials.trim(),
+      name_with_initials.trim().split(' ').pop() || full_name.split(' ')[0],
+      dob,
+      cleanGender,
+      address.trim(),
+      guardian_name.trim(),
+      guardian_relation?.trim() || 'Parent',
+      guardian_occupation?.trim() || null,
+      guardian_phone.trim(),
+      guardian_phone_2?.trim() || null,
+      guardian_email?.trim() || null
+    );
+
+    newStudentId = Number(result.lastInsertRowid);
+
+    // Enroll in class
+    db.prepare(`
+      INSERT INTO enrollments (student_id, class_id, academic_year_id, status)
+      VALUES (?, ?, ?, 'enrolled')
+    `).run(newStudentId, targetClassId, currentYear.id);
+
+    // Automatically compute and assign roll numbers (Boys then Girls by Index No)
+    recalculateClassRollNumbers(db, targetClassId, currentYear.id);
+
+    // Query assigned roll number
+    assignedRoll = (
+      db
+        .prepare('SELECT roll_number FROM enrollments WHERE student_id = ? AND academic_year_id = ?')
+        .get(newStudentId, currentYear.id) as { roll_number: number } | undefined
+    )?.roll_number;
+
+    db.exec('COMMIT;');
+  } catch (err: any) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    res.status(500).json({ error: err.message || 'Failed to create student record.' });
+    return;
+  }
 
   logAudit(
     req.user!.id,
@@ -252,7 +271,7 @@ router.post('/', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // Update Student (Admin only)
-router.put('/:id', requireAuth, requireRole(['admin']), (req, res) => {
+router.put('/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const studentId = Number(req.params.id);
   const {
     admission_no,
@@ -371,7 +390,7 @@ router.put('/:id', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // CSV Import & Validation Endpoint
-router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/import-csv', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const { rows, execute } = req.body;
 
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -385,6 +404,7 @@ router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
   allClasses.forEach((c) => classMap.set(c.name.toLowerCase().trim(), c.id));
 
   const validationResults: any[] = [];
+  const seenAdmissions = new Set<string>();
   let validCount = 0;
   let duplicateCount = 0;
   let errorCount = 0;
@@ -438,12 +458,18 @@ router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
     // 6. Address validation
     if (!addr) errors.push('Address is required.');
 
-    // Duplicate check in database
+    // Duplicate check in CSV file and database
     if (adm && /^\d{5}$/.test(adm)) {
-      const existing = db.prepare('SELECT id, full_name FROM students WHERE admission_no = ?').get(adm) as any;
-      if (existing) {
-        errors.push(`Index No ${adm} already assigned to: ${existing.full_name}`);
+      if (seenAdmissions.has(adm)) {
+        errors.push(`Index No ${adm} appears multiple times in this CSV file.`);
         duplicateCount++;
+      } else {
+        seenAdmissions.add(adm);
+        const existing = db.prepare('SELECT id, full_name FROM students WHERE admission_no = ?').get(adm) as any;
+        if (existing) {
+          errors.push(`Index No ${adm} already assigned to: ${existing.full_name}`);
+          duplicateCount++;
+        }
       }
     }
 
@@ -487,7 +513,7 @@ router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
     });
   }
 
-  // If execute flag is set, insert valid rows into database
+  // If execute flag is set, insert valid rows atomically into database
   if (execute) {
     const studentInsert = db.prepare(`
       INSERT INTO students (
@@ -505,10 +531,11 @@ router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
     const affectedClassIds = new Set<number>();
     let importedCount = 0;
 
-    for (const item of validationResults) {
-      if (item.isValid) {
-        try {
-          const res = studentInsert.run(
+    try {
+      db.exec('BEGIN IMMEDIATE;');
+      for (const item of validationResults) {
+        if (item.isValid) {
+          const resIns = studentInsert.run(
             item.data.admission_no,
             item.data.full_name,
             item.data.name_with_initials,
@@ -523,23 +550,26 @@ router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
             item.data.guardian_phone_2,
             item.data.guardian_email
           );
-          const studentId = Number(res.lastInsertRowid);
+          const studentId = Number(resIns.lastInsertRowid);
           if (item.data.class_id && currentYear) {
             enrollInsert.run(studentId, item.data.class_id, currentYear.id);
             affectedClassIds.add(item.data.class_id);
           }
           importedCount++;
-        } catch (err) {
-          console.error('Import error row:', item.data.admission_no, err);
         }
       }
-    }
 
-    // Automatically recalculate roll numbers for all classes affected by the import
-    if (currentYear) {
-      for (const classId of affectedClassIds) {
-        recalculateClassRollNumbers(db, classId, currentYear.id);
+      // Automatically recalculate roll numbers for all classes affected by the import
+      if (currentYear) {
+        for (const classId of affectedClassIds) {
+          recalculateClassRollNumbers(db, classId, currentYear.id);
+        }
       }
+      db.exec('COMMIT;');
+    } catch (err: any) {
+      try { db.exec('ROLLBACK;'); } catch {}
+      res.status(500).json({ error: err.message || 'CSV import transaction failed.' });
+      return;
     }
 
     logAudit(req.user!.id, req.user!.username, 'STUDENT_CSV_IMPORT', 'students', null, { importedCount, totalRows: rows.length }, req.ip);
@@ -564,7 +594,7 @@ router.post('/import-csv', requireAuth, requireRole(['admin']), (req, res) => {
 });
 
 // Resequence Roll Numbers for a Class or School-wide
-router.post('/recalculate-rolls', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/recalculate-rolls', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   const { class_id } = req.body;
   const currentYear = db.prepare('SELECT id FROM academic_years WHERE is_current = 1').get() as { id: number };
 

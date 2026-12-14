@@ -63,12 +63,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [user]);
 
   useEffect(() => {
-    refreshSyncState();
+    const initialTimer = setTimeout(() => {
+      void refreshSyncState();
+    }, 0);
     const interval = setInterval(refreshSyncState, 5000);
     window.addEventListener('online', refreshSyncState);
     window.addEventListener('offline', refreshSyncState);
 
     return () => {
+      clearTimeout(initialTimer);
       clearInterval(interval);
       window.removeEventListener('online', refreshSyncState);
       window.removeEventListener('offline', refreshSyncState);
@@ -243,13 +246,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
 
         {/* Administrator Role Pill */}
-        {user?.role === 'admin' && (
-          <Tooltip label="Logged in with Administrator privileges" withArrow>
+        {(user?.role === 'admin' || user?.role === 'super_admin') && (
+          <Tooltip label={user?.role === 'super_admin' ? 'Logged in as Super Admin (Developer)' : 'Logged in with Administrator privileges'} withArrow>
             <div
               className="navbar-admin-pill badge"
             >
               <ShieldCheck size={13} />
-              <span>Administrator</span>
+              <span>{user?.role === 'super_admin' ? 'Super Admin' : 'Administrator'}</span>
             </div>
           </Tooltip>
         )}

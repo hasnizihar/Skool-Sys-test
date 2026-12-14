@@ -475,6 +475,106 @@ export function getTimetableSchedules(
 }
 
 /**
+ * Synchronizes legacy school_periods & timetable_settings (`is_configured = '1'`)
+ * whenever an administrator explicitly saves, copies, or resets daily schedules
+ * so Live Classroom Monitoring & Dashboard activate automatically.
+ */
+function syncLiveTimetableFromDailyTx(targetDb: DatabaseSync): void {
+  const dayNumberMap: Record<string, number> = {
+    sunday: 0,
+    monday: 1,
+    tuesday: 2,
+    wednesday: 3,
+    thursday: 4,
+    friday: 5,
+    saturday: 6
+  };
+
+  const activeDayRows = targetDb
+    .prepare(
+      `SELECT DISTINCT day_of_week
+       FROM school_daily_period_schedules
+       WHERE is_active = 1 AND period_type = 'teaching'`
+    )
+    .all() as Array<{ day_of_week: string }>;
+
+  const schoolDayNums = activeDayRows
+    .map((r) => dayNumberMap[r.day_of_week])
+    .filter((n) => n !== undefined)
+    .sort((a, b) => a - b);
+
+  const baselineDay = activeDayRows.some((r) => r.day_of_week === 'monday')
+    ? 'monday'
+    : activeDayRows[0]?.day_of_week || 'monday';
+
+  const baselineSlots = targetDb
+    .prepare(
+      `SELECT period_number, name, start_time, end_time, period_type, sort_order
+       FROM school_daily_period_schedules
+       WHERE day_of_week = ? AND is_active = 1
+       ORDER BY start_time ASC, period_number ASC`
+    )
+    .all(baselineDay) as Array<{
+    period_number: number;
+    name: string;
+    start_time: string;
+    end_time: string;
+    period_type: string;
+    sort_order: number;
+  }>;
+
+  const teachingSlots = baselineSlots.filter((s) => (s.period_type || 'teaching') === 'teaching').slice(0, 9);
+  if (teachingSlots.length === 0) return;
+
+  const upsertPeriod = targetDb.prepare(`
+    INSERT INTO school_periods (period_number, name, start_time, end_time, is_active, sort_order, updated_at)
+    VALUES (?, ?, ?, ?, 1, ?, datetime('now'))
+    ON CONFLICT(period_number) DO UPDATE SET
+      name = excluded.name,
+      start_time = excluded.start_time,
+      end_time = excluded.end_time,
+      is_active = 1,
+      sort_order = excluded.sort_order,
+      updated_at = datetime('now')
+  `);
+
+  teachingSlots.forEach((slot, idx) => {
+    const pNum = idx + 1;
+    upsertPeriod.run(pNum, slot.name || `Period ${pNum}`, slot.start_time, slot.end_time, pNum);
+  });
+
+  if (teachingSlots.length < 9) {
+    targetDb
+      .prepare('UPDATE school_periods SET is_active = 0, updated_at = datetime(\'now\') WHERE period_number > ?')
+      .run(teachingSlots.length);
+  }
+
+  const setSetting = targetDb.prepare(`
+    INSERT INTO timetable_settings (setting_key, setting_value, updated_at)
+    VALUES (?, ?, datetime('now'))
+    ON CONFLICT(setting_key) DO UPDATE SET
+      setting_value = excluded.setting_value,
+      updated_at = datetime('now')
+  `);
+
+  const intervalSlot = baselineSlots.find((s) => s.period_type === 'interval');
+  if (intervalSlot) {
+    const periodsBeforeBreak = baselineSlots.filter(
+      (s) => (s.period_type || 'teaching') === 'teaching' && s.end_time <= intervalSlot.start_time
+    ).length;
+    setSetting.run('break_after_period', String(Math.max(1, periodsBeforeBreak)));
+    setSetting.run('break_start_time', intervalSlot.start_time);
+    setSetting.run('break_end_time', intervalSlot.end_time);
+    setSetting.run('break_name', intervalSlot.name || 'Interval / Recess');
+  }
+
+  if (schoolDayNums.length > 0) {
+    setSetting.run('school_days', schoolDayNums.join(','));
+  }
+  setSetting.run('is_configured', '1');
+}
+
+/**
  * Atomically updates the period timetable schedule for a specific day of the week.
  */
 export function updateDailyTimetableSchedule(
@@ -515,6 +615,8 @@ export function updateDailyTimetableSchedule(
         p.sort_order || p.period_number
       );
     }
+
+    syncLiveTimetableFromDailyTx(targetDb);
 
     targetDb.exec('COMMIT;');
 
@@ -601,6 +703,8 @@ export function copyTimetableSchedule(
       }
     }
 
+    syncLiveTimetableFromDailyTx(targetDb);
+
     targetDb.exec('COMMIT;');
 
     const prettyTargets = validTargets.map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
@@ -674,6 +778,8 @@ export function resetTimetableSchedule(
         }
       }
     }
+
+    syncLiveTimetableFromDailyTx(targetDb);
 
     targetDb.exec('COMMIT;');
     return {

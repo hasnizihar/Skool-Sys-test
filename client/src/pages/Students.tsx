@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Users,
   Search,
@@ -13,34 +13,24 @@ import {
   CheckCircle2,
   UserCheck,
   Building,
-  RotateCcw,
-  Sparkles,
-  School,
-  AlertCircle
+  RotateCcw
 } from 'lucide-react';
 import {
   Modal,
   Badge,
   Paper,
   Text,
-  Title,
   Group,
   Stack,
   SimpleGrid,
   Box,
-  Divider,
-  Alert,
-  Tooltip,
   ScrollArea,
-  Button,
-  TextInput,
-  Select
+  Button
 } from '@mantine/core';
-import { useForm, isNotEmpty } from '@mantine/form';
 import { api } from '../api/client';
 import { StudentFullView } from './StudentFullView';
 import { AddStudentView } from './AddStudentView';
-import { EmptyState, LoadingState } from '../ui/mantine';
+import { EmptyState, LoadingState, showAppNotification } from '../ui/mantine';
 import './students.css';
 
 interface StudentsProps {
@@ -73,15 +63,7 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
   const [importPreview, setImportPreview] = useState<any | null>(null);
   const [importing, setImporting] = useState(false);
 
-  useEffect(() => {
-    loadInitialData();
-  }, []);
-
-  useEffect(() => {
-    fetchStudents();
-  }, [searchQuery, selectedGrade, selectedClass, selectedStatus]);
-
-  const loadInitialData = async () => {
+  const loadInitialData = useCallback(async () => {
     try {
       const [classRes, gradeRes] = await Promise.all([
         api.getClasses(),
@@ -92,9 +74,9 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
     } catch (err) {
       console.error('Failed to load classes or grades:', err);
     }
-  };
+  }, []);
 
-  const fetchStudents = async () => {
+  const fetchStudents = useCallback(async () => {
     try {
       setLoading(true);
       const res = await api.getStudents({
@@ -109,21 +91,68 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
     } finally {
       setLoading(false);
     }
+  }, [searchQuery, selectedGrade, selectedClass, selectedStatus]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadInitialData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadInitialData]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchStudents();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [fetchStudents]);
+
+
+  const splitCsvLine = (line: string): string[] => {
+    const result: string[] = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (char === ',' && !inQuotes) {
+        result.push(current.trim());
+        current = '';
+      } else {
+        current += char;
+      }
+    }
+    result.push(current.trim());
+    return result;
   };
 
+  const escapeCsvCell = (value: unknown): string => {
+    const raw = value === null || value === undefined ? '' : String(value);
+    const safeFormula = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    if (/[",\r\n]/.test(safeFormula)) {
+      return `"${safeFormula.replace(/"/g, '""')}"`;
+    }
+    return safeFormula;
+  };
 
   const handleCsvPreview = async () => {
     if (!csvText.trim()) return;
 
-    const lines = csvText.trim().split('\n').map((l) => l.trim()).filter(Boolean);
+    const lines = csvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().split('\n').map((l) => l.trim()).filter(Boolean);
     if (lines.length < 2) {
-      alert('CSV must contain a header line and at least one data row.');
+      showAppNotification.warning('Invalid CSV', 'CSV must contain a header line and at least one data row.');
       return;
     }
 
-    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+    const headers = splitCsvLine(lines[0]).map((h) => h.replace(/^"|"$/g, ''));
     const rows = lines.slice(1).map((line) => {
-      const vals = line.split(',').map((v) => v.trim().replace(/^"|"$/g, ''));
+      const vals = splitCsvLine(line);
       const obj: any = {};
       headers.forEach((h, i) => {
         obj[h] = vals[i] || '';
@@ -136,7 +165,7 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
       const preview = await api.importCsv(rows, false);
       setImportPreview(preview);
     } catch (err: any) {
-      alert(`CSV validation failed: ${err.message}`);
+      showAppNotification.error('CSV Validation Failed', err.message);
     } finally {
       setImporting(false);
     }
@@ -148,13 +177,13 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
       setImporting(true);
       const rows = importPreview.preview.map((p: any) => p.data);
       const res = await api.importCsv(rows, true);
-      alert(`Success: Imported ${res.importedCount} student records!`);
+      showAppNotification.success('Import Complete', `Imported ${res.importedCount} student records.`);
       setShowImportModal(false);
       setCsvText('');
       setImportPreview(null);
       fetchStudents();
     } catch (err: any) {
-      alert(`Import failed: ${err.message}`);
+      showAppNotification.error('Import Failed', err.message);
     } finally {
       setImporting(false);
     }
@@ -179,30 +208,32 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
       'Status'
     ];
     const rows = students.map((s) => [
-      s.admission_no,
-      `"${s.full_name}"`,
-      `"${s.name_with_initials || ''}"`,
-      s.dob,
-      s.gender,
-      `"${s.address || ''}"`,
-      s.class_name || '',
-      `"${s.guardian_name || ''}"`,
-      `"${s.guardian_relation || ''}"`,
-      `"${s.guardian_occupation || ''}"`,
-      s.guardian_phone || '',
-      s.guardian_phone_2 || '',
-      s.guardian_email || '',
-      s.status
+      escapeCsvCell(s.admission_no),
+      escapeCsvCell(s.full_name),
+      escapeCsvCell(s.name_with_initials || ''),
+      escapeCsvCell(s.dob),
+      escapeCsvCell(s.gender),
+      escapeCsvCell(s.address || ''),
+      escapeCsvCell(s.class_name || ''),
+      escapeCsvCell(s.guardian_name || ''),
+      escapeCsvCell(s.guardian_relation || ''),
+      escapeCsvCell(s.guardian_occupation || ''),
+      escapeCsvCell(s.guardian_phone || ''),
+      escapeCsvCell(s.guardian_phone_2 || ''),
+      escapeCsvCell(s.guardian_email || ''),
+      escapeCsvCell(s.status)
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `skoolsys-students-${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleResetFilters = () => {
@@ -283,7 +314,7 @@ export const Students: React.FC<StudentsProps> = ({ user, onNavigate, registerNa
             <span>Export CSV</span>
           </button>
 
-          {user?.role === 'admin' && (
+          {(user?.role === 'admin' || user?.role === 'super_admin') && (
             <>
               <button
                 type="button"

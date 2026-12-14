@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { History, Search, Filter, ShieldCheck, Eye, X } from 'lucide-react';
+import { Eye, X } from 'lucide-react';
 import { api } from '../api/client';
 
 export const AuditLogs: React.FC = () => {
@@ -9,20 +9,21 @@ export const AuditLogs: React.FC = () => {
   const [selectedLog, setSelectedLog] = useState<any | null>(null);
 
   useEffect(() => {
-    loadLogs();
+    let cancelled = false;
+    api.getAuditLogs(filterAction || undefined)
+      .then((res) => {
+        if (!cancelled) setLogs(res.logs || []);
+      })
+      .catch((err) => {
+        console.error('Failed to load audit logs:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [filterAction]);
-
-  const loadLogs = async () => {
-    try {
-      setLoading(true);
-      const res = await api.getAuditLogs(filterAction || undefined);
-      setLogs(res.logs || []);
-    } catch (err) {
-      console.error('Failed to load audit logs:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const getActionBadge = (action: string) => {
     if (action.includes('LOGIN')) return 'badge-present';

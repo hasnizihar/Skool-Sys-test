@@ -91,25 +91,28 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
     testServerInstance = await startTestServer();
     backendBaseUrl = testServerInstance.baseUrl;
 
-    // 3. Establish Frontend App URL (Live dev server or built static distribution)
+    // 3. Establish Frontend App URL (Prefer freshly built static dist unless dev server explicitly requested)
     let appFound = false;
-    try {
-      const resp = await fetch('http://localhost:5173', { signal: AbortSignal.timeout(600) });
-      if (resp.ok || resp.status === 200 || resp.status === 304) {
-        appBaseUrl = 'http://localhost:5173';
-        appFound = true;
-      }
-    } catch {}
+    const clientDist = path.resolve(import.meta.dirname, '../../client/dist');
+    if (process.env.SKOOLSYS_E2E_USE_DEV_SERVER !== '1' && fs.existsSync(path.join(clientDist, 'index.html'))) {
+      const { server, url } = await createStaticServer(clientDist);
+      staticServer = server;
+      appBaseUrl = url;
+      appFound = true;
+    }
 
     if (!appFound) {
-      const clientDist = path.resolve(import.meta.dirname, '../../client/dist');
-      if (fs.existsSync(clientDist)) {
-        const { server, url } = await createStaticServer(clientDist);
-        staticServer = server;
-        appBaseUrl = url;
-      } else {
-        throw new Error(`Client build not found at ${clientDist}. Please build client first.`);
-      }
+      try {
+        const resp = await fetch('http://localhost:5173', { signal: AbortSignal.timeout(600) });
+        if (resp.ok || resp.status === 200 || resp.status === 304) {
+          appBaseUrl = 'http://localhost:5173';
+          appFound = true;
+        }
+      } catch {}
+    }
+
+    if (!appFound) {
+      throw new Error(`Client build not found at ${clientDist}. Please build client first.`);
     }
 
     // 4. Launch browser context with desktop viewport
@@ -132,10 +135,16 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
       async (route, request) => {
         const url = new URL(request.url());
         const targetUrl = `${backendBaseUrl}${url.pathname}${url.search}`;
+        const forwardHeaders: Record<string, string> = { ...request.headers() };
+        delete forwardHeaders['host'];
+        delete forwardHeaders['origin'];
+        delete forwardHeaders['referer'];
+        delete forwardHeaders['content-length'];
+        delete forwardHeaders['connection'];
         try {
           const resp = await fetch(targetUrl, {
             method: request.method(),
-            headers: request.headers(),
+            headers: forwardHeaders,
             body: request.postDataBuffer() || undefined
           });
           const headers: Record<string, string> = {};
@@ -154,6 +163,7 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
     if (browser) await browser.close().catch(() => {});
     if (testServerInstance) await testServerInstance.close().catch(() => {});
     if (staticServer) {
+      staticServer.closeAllConnections?.();
       await new Promise<void>((resolve) => staticServer!.close(() => resolve()));
     }
     closeDatabase();
@@ -174,18 +184,18 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
     assert.ok(brandText?.includes('14145'), 'Login must display School Census No. 14145');
     const hasDemoPanel = (await page.locator('text=Testing & Demo Accounts').count()) > 0;
     if (hasDemoPanel) {
-      assert.ok(brandText?.includes('Principal — Demo Account'), 'Demo panel must feature Principal Demo Account');
+      assert.ok(brandText?.includes('Admin — Principal'), 'Demo panel must feature Admin — Principal Demo Account');
     }
   });
 
   it('Step 2: Authenticate with Principal Demo Account', async (t) => {
     if (!browser) return t.skip('Browser unavailable');
 
-    const usernameInput = page.locator('input[type="text"], input[name="username"]').first();
+    const emailInput = page.getByPlaceholder('e.g. admin@skoolsys.edu');
     const passwordInput = page.locator('input[type="password"]').first();
     const submitBtn = page.locator('button[type="submit"]').first();
 
-    await usernameInput.fill('admin');
+    await emailInput.fill('admin@skoolsys.edu');
     await passwordInput.fill('admin123');
     await submitBtn.click();
 
@@ -197,20 +207,20 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
   it('Step 3: Executive Dashboard & School Overview KPIs', async (t) => {
     if (!browser) return t.skip('Browser unavailable');
 
-    await page.waitForSelector('.stat-card', { timeout: 10000 });
+    await page.waitForSelector('.kcc-kpi-card', { timeout: 10000 });
     const dashboardText = await page.textContent('.app-container');
 
     // Asserts active school operations
     assert.ok(dashboardText?.includes('Kattankudy Central College'), 'Dashboard must display school name');
-    assert.ok(dashboardText?.includes('Total Enrolled Students'), 'Dashboard must display student enrollment card');
-    assert.ok(dashboardText?.includes('Active School Classes'), 'Dashboard must display classes count');
-    assert.ok(dashboardText?.includes('Daily Attendance Register Status'), 'Dashboard must display attendance progress');
+    assert.ok(dashboardText?.includes('Total Students'), 'Dashboard must display Total Students KPI');
+    assert.ok(dashboardText?.includes('Recorded Attendance Rate'), 'Dashboard must display Recorded Attendance Rate KPI');
+    assert.ok(dashboardText?.includes('Registers Submitted'), 'Dashboard must display Registers Submitted KPI');
   });
 
   it('Step 4: Student Records Search & Real-Time Filtering', async (t) => {
     if (!browser) return t.skip('Browser unavailable');
 
-    const studentsNav = page.locator('.nav-item').filter({ hasText: 'Student Records' });
+    const studentsNav = page.locator('.nav-item').filter({ hasText: 'Students' });
     await studentsNav.click();
     await page.waitForSelector('.data-table', { timeout: 10000 });
 
@@ -232,21 +242,21 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
 
     const fullViewBtn = page.locator('tr:has-text("Kasun Malinda Ranasinghe") button:has-text("Full View")').first();
     await fullViewBtn.click();
-    await page.waitForSelector('button:has-text("View Full Report Card")', { timeout: 10000 });
+    await page.waitForSelector('text=Daily Attendance History Log', { timeout: 10000 });
 
     const profileText = await page.textContent('.app-container');
     assert.ok(profileText?.includes('Grade 8-A'), 'Student must belong to Grade 8-A');
-    assert.ok(profileText?.includes('Mathematics'), 'Student must have Mathematics enrolled');
-    assert.ok(profileText?.includes('Science'), 'Student must have Science enrolled');
+    assert.ok(profileText?.includes('SCH-2024-001'), 'Student admission number must appear in profile');
+    assert.ok(profileText?.includes('Sunil Ranasinghe'), 'Guardian contact must appear in profile');
   });
 
   it('Step 7: Daily Attendance Register Access & Overview', async (t) => {
     if (!browser) return t.skip('Browser unavailable');
 
-    const attendanceNav = page.locator('.nav-item').filter({ hasText: 'Take Attendance' });
+    const attendanceNav = page.locator('.nav-item').filter({ hasText: 'Daily Attendance' });
     if ((await attendanceNav.count()) > 0) {
       await attendanceNav.click();
-      await page.waitForTimeout(800);
+      await page.waitForSelector('text=Daily Class Attendance Register', { timeout: 8000 });
       const appText = await page.textContent('.app-container');
       assert.ok(appText?.includes('Attendance') || appText?.includes('Register'));
     }
@@ -269,8 +279,8 @@ describe('KCC SkoolSys 2.0 — Principal Demonstration Walkthrough Rehearsal (Br
     const logoutBtn = page.locator('button[title="Sign Out"], button[aria-label="Sign Out"]').first();
     await logoutBtn.click();
 
-    await page.waitForSelector('input[name="username"], input[type="text"]', { timeout: 10000 });
-    const loginText = await page.textContent('.card');
+    await page.getByPlaceholder('e.g. admin@skoolsys.edu').waitFor({ state: 'visible', timeout: 10000 });
+    const loginText = await page.textContent('.login-card');
     assert.ok(loginText?.includes('Kattankudy Central College'));
   });
 

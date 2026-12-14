@@ -139,7 +139,7 @@ async function ensureCleanOfflineDB(page: Page) {
 
 describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Production IndexedDB)', () => {
   before(async () => {
-    // 1. Establish App URL (use localhost:5173 if running, else auto-spawn Vite dev server or fallback to prebuilt static server)
+    // 1. Establish App URL (prefer live Vite dev server on localhost:5173 so dev-only __skoolsys_offline test hooks are active)
     let appFound = false;
     try {
       const resp = await fetch('http://localhost:5173', { signal: AbortSignal.timeout(800) });
@@ -194,6 +194,7 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
       await browser.close();
     }
     if (staticServer) {
+      staticServer.closeAllConnections?.();
       staticServer.close();
     }
     if (spawnedViteProcess) {
@@ -208,7 +209,7 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
   });
 
   // Helper to setup mock authenticated session with deterministic mock routes
-  async function setupMockSession(context: BrowserContext, page: Page, initialRole: string = 'class_teacher') {
+  async function setupMockSession(context: BrowserContext, page: Page, initialRole: string = 'teacher') {
     let activeRole = initialRole;
 
     await page.addInitScript(() => {
@@ -223,11 +224,22 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
             id: 2,
             username: 'synth_class_teacher',
             full_name: 'Synthetic Class Teacher',
-            role: 'class_teacher'
+            role: 'teacher',
+            assignedClassIds: [5],
+            classTeacherClassIds: [5]
           })
         );
       }
     });
+
+    // Safe catch-all registered FIRST (Playwright evaluates last-registered routes first)
+    // Uses pathname prefix '/api/' so Vite dev module requests like '/src/api/client.ts' are never intercepted!
+    await page.route(
+      (url) => url.pathname.startsWith('/api/'),
+      async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      }
+    );
 
     // Mock API endpoints to be 100% deterministic and self-contained
     await page.route('**/api/auth/me', async (route) => {
@@ -239,7 +251,9 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
             id: activeRole === 'admin' ? 1 : 2,
             username: activeRole === 'admin' ? 'synth_admin' : 'synth_class_teacher',
             full_name: activeRole === 'admin' ? 'Synthetic Administrator' : 'Synthetic Class Teacher',
-            role: activeRole
+            role: activeRole,
+            assignedClassIds: activeRole === 'admin' ? [5] : [5],
+            classTeacherClassIds: [5]
           }
         })
       });
@@ -261,7 +275,23 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
       });
     });
 
-    await page.route('**/api/academic/classes', async (route) => {
+    await page.route('**/api/academic/sections*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sections: [
+            {
+              id: 10,
+              name: 'Junior Secondary',
+              grade_range: '6-9'
+            }
+          ]
+        })
+      });
+    });
+
+    await page.route('**/api/academic/classes*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -272,10 +302,29 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
               name: 'Grade 8-A Test',
               grade: 8,
               academic_year_id: 1,
-              class_teacher_id: 2
+              class_teacher_id: 2,
+              section_id: 10,
+              section_name: 'Junior Secondary',
+              student_count: 2
             }
           ]
         })
+      });
+    });
+
+    await page.route('**/api/attendance/reports/daily*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ summaries: [], classes: [] })
+      });
+    });
+
+    await page.route('**/api/settings*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ profile: { school_name_en: 'Kattankudy Central College' } })
       });
     });
 
@@ -308,6 +357,14 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
         activeRole = r;
       }
     };
+  }
+
+  async function markAbsent(page: Page, rowIndex: number) {
+    await page.locator('button.att-btn.absent').nth(rowIndex).click();
+    const skipBtn = page.locator('button:has-text("Skip Reason")');
+    await skipBtn.waitFor({ state: 'visible', timeout: 4000 });
+    await skipBtn.click();
+    await page.locator('.msa-modal-backdrop').waitFor({ state: 'detached', timeout: 4000 });
   }
 
   // ==========================================================================
@@ -416,27 +473,31 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
       return new Promise<any>((resolve, reject) => {
         const req = indexedDB.open(dbName, 2);
         req.onsuccess = (ev: any) => {
-          const db = ev.target.result;
-          const tx = db.transaction(['quarantined_attendance', 'pending_attendance'], 'readonly');
-          const qStore = tx.objectStore('quarantined_attendance');
-          const pStore = tx.objectStore('pending_attendance');
+          try {
+            const db = ev.target.result;
+            const tx = db.transaction(['quarantined_attendance', 'pending_attendance'], 'readonly');
+            const qStore = tx.objectStore('quarantined_attendance');
+            const pStore = tx.objectStore('pending_attendance');
 
-          const qReq = qStore.getAll();
-          tx.oncomplete = () => {
-            const pendingKeyPath = pStore.keyPath;
-            const quarantinedItems = qReq.result || [];
-            db.close();
+            const qReq = qStore.getAll();
+            tx.oncomplete = () => {
+              const pendingKeyPath = pStore.keyPath;
+              const quarantinedItems = qReq.result || [];
+              db.close();
 
-            resolve({
-              quarantinedCount: quarantinedItems.length,
-              quarantinedItems,
-              pendingKeyPath,
-              lsQueue: localStorage.getItem('skoolsys_pending_queue'),
-              lsRoster: localStorage.getItem('skoolsys_roster_5'),
-              unrelatedKey: localStorage.getItem('unrelated_key')
-            });
-          };
-          tx.onerror = () => reject(tx.error);
+              resolve({
+                quarantinedCount: quarantinedItems.length,
+                quarantinedItems,
+                pendingKeyPath,
+                lsQueue: localStorage.getItem('skoolsys_pending_queue'),
+                lsRoster: localStorage.getItem('skoolsys_roster_5'),
+                unrelatedKey: localStorage.getItem('unrelated_key')
+              });
+            };
+            tx.onerror = () => reject(tx.error);
+          } catch (err) {
+            reject(err);
+          }
         };
         req.onerror = () => reject(req.error);
       });
@@ -497,7 +558,7 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
                 calling_name: 'Kasun',
                 gender: 'Male',
                 roll_number: 1,
-                attendance_status: 'present',
+                attendance_status: null,
                 attendance_remarks: '',
                 is_currently_enrolled: 1
               },
@@ -508,7 +569,7 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
                 calling_name: 'Nuwan',
                 gender: 'Male',
                 roll_number: 2,
-                attendance_status: 'present',
+                attendance_status: null,
                 attendance_remarks: '',
                 is_currently_enrolled: 1
               }
@@ -535,6 +596,11 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
 
     await page.goto(`${appBaseUrl}/#/attendance`, { waitUntil: 'domcontentloaded' });
     await ensureCleanOfflineDB(page);
+
+    // Select Section & Class card in hierarchy UI
+    await page.locator('.att-section-card').first().click();
+    await page.locator('.att-class-card').filter({ hasText: 'Grade 8-A Test' }).click();
+    await page.waitForSelector('text=Kasun Perera', { timeout: 8000 });
 
     // 1. While online, set date to 2026-05-18 and wait for students to load and cache
     const dateInput = page.locator('input[type="date"]');
@@ -578,8 +644,7 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
     assert.strictEqual(await page.locator('.attendance-btn-group').count(), 2);
 
     // 9. Mark Student 102 as absent
-    const absentBtns = page.locator('button.att-btn.absent');
-    await absentBtns.nth(1).click();
+    await markAbsent(page, 1);
 
     // 10. Click Save Draft -> saved offline to IndexedDB
     await saveDraftBtn.click();
@@ -608,8 +673,9 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
     assert.strictEqual(queuedDrafts.length, 1, 'Exactly one offline draft must be queued');
     assert.strictEqual(queuedDrafts[0].date, '2026-05-18', 'Draft must be strictly keyed to 2026-05-18');
     assert.strictEqual(queuedDrafts[0].classId, 5);
-    assert.strictEqual(queuedDrafts[0].records[1].student_id, 102);
-    assert.strictEqual(queuedDrafts[0].records[1].status, 'absent');
+    const stu102Record = (queuedDrafts[0].records || []).find((r: any) => r.student_id === 102);
+    assert.ok(stu102Record, 'Student 102 record must be present in queued offline draft');
+    assert.strictEqual(stu102Record.status, 'absent');
 
     // 12. Reconnect network
     await context.setOffline(false);
@@ -911,12 +977,13 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
 
     await page.goto(`${appBaseUrl}/#/attendance`, { waitUntil: 'domcontentloaded' });
     await ensureCleanOfflineDB(page);
+    await page.locator('.att-section-card').first().click();
+    await page.locator('.att-class-card').filter({ hasText: 'Grade 8-A Test' }).click();
     await page.waitForSelector('.attendance-btn-group', { timeout: 8000 });
 
     // Mark both students as 'absent' locally so that isDiff is true against server's 'present'
-    const absentBtns = page.locator('button.att-btn.absent');
-    await absentBtns.nth(0).click();
-    await absentBtns.nth(1).click();
+    await markAbsent(page, 0);
+    await markAbsent(page, 1);
 
     // 1. Trigger Save Draft -> provokes First 409 Collision
     const saveDraftBtn = page.locator('button:has-text("Save Draft")');
@@ -1228,6 +1295,8 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
         const method = route.request().method();
         const headers: Record<string, string> = { ...route.request().headers() };
         delete headers['host'];
+        delete headers['origin'];
+        delete headers['referer'];
         delete headers['content-length'];
         delete headers['connection'];
         const postData = route.request().postDataBuffer();
@@ -1255,9 +1324,11 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
         }
       });
 
-      // 4. Navigate to Attendance page
+      // 4. Navigate to Attendance page & open Grade 8-A Test register
       await page.goto(`${appBaseUrl}/#/attendance`, { waitUntil: 'domcontentloaded' });
       await ensureCleanOfflineDB(page);
+      await page.locator('.att-section-card').first().click();
+      await page.locator('.att-class-card').filter({ hasText: 'Grade 8-A Test' }).click();
 
       // 5. Wait for students from real SQLite DB to appear in DOM
       await page.waitForSelector('text=Synthetic Student Alpha', { timeout: 10000 });
@@ -1267,9 +1338,8 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
 
       // 6. Mark Student A present, Student B absent
       const presentBtns = page.locator('button.att-btn.present');
-      const absentBtns = page.locator('button.att-btn.absent');
       await presentBtns.nth(0).click();
-      await absentBtns.nth(1).click();
+      await markAbsent(page, 1);
 
       // 7. Click "Save Draft" -> commits to real Express server & real SQLite DB
       const saveDraftBtn = page.locator('button:has-text("Save Draft")');
@@ -1295,7 +1365,7 @@ describe('PR-004: Genuine Automated Browser E2E Tests (Real Chromium & Productio
 
       // 10. In browser, Teacher changes Student A to absent and clicks "Save Draft"
       // Browser submits with baseRevision = 1 -> Real Express server returns HTTP 409!
-      await absentBtns.nth(0).click();
+      await markAbsent(page, 0);
       await saveDraftBtn.click();
 
       // 11. Verify real DOM Conflict Resolution Modal appears upon HTTP 409

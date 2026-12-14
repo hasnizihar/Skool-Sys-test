@@ -17,13 +17,21 @@ export function getJwtSecret(): string {
   return secret;
 }
 
+export type SystemRole = 'super_admin' | 'admin' | 'section_head' | 'teacher';
+
 export interface AuthUser {
   id: number;
   username: string;
   email: string;
   full_name: string;
-  role: 'admin' | 'class_teacher' | 'subject_teacher';
+  role: SystemRole;
+  account_status?: 'pending_verification' | 'verified' | 'suspended' | 'rejected';
+  must_change_password?: boolean;
   token_version?: number;
+}
+
+export function isAdminRole(role?: string | null): boolean {
+  return role === 'super_admin' || role === 'admin';
 }
 
 declare global {
@@ -108,17 +116,17 @@ export function getUserAssignments(userId: number) {
  * Record-Level Authorization Policy Checks (PR-003 & Phase 1)
  */
 export function canAccessSection(user: AuthUser, sectionId: number): boolean {
-  if (user.role === 'admin') return true;
+  if (isAdminRole(user.role)) return true;
   const assignments = getUserAssignments(user.id);
   return assignments.sectionHeadSectionIds.includes(Number(sectionId));
 }
 
 export function canManageSection(user: AuthUser): boolean {
-  return user.role === 'admin';
+  return isAdminRole(user.role);
 }
 
 export function canAccessClass(user: AuthUser, classId: number): boolean {
-  if (user.role === 'admin') return true;
+  if (isAdminRole(user.role)) return true;
   const assignments = getUserAssignments(user.id);
   if (assignments.assignedClassIds.includes(Number(classId))) return true;
 
@@ -144,22 +152,17 @@ export function canAccessClass(user: AuthUser, classId: number): boolean {
 }
 
 export function canManageClassAttendance(user: AuthUser, classId: number): boolean {
-  if (user.role === 'admin') return true;
-  if (user.role === 'class_teacher') {
-    const assignments = getUserAssignments(user.id);
-    return assignments.classTeacherClassIds.includes(Number(classId));
-  }
-  return false;
+  if (isAdminRole(user.role)) return true;
+  const assignments = getUserAssignments(user.id);
+  return assignments.classTeacherClassIds.includes(Number(classId));
 }
 
 export function canViewClassAttendance(user: AuthUser, classId: number): boolean {
-  if (user.role === 'admin') return true;
-  const assignments = getUserAssignments(user.id);
-  return assignments.assignedClassIds.includes(Number(classId));
+  return canAccessClass(user, classId);
 }
 
 export function canAccessStudent(user: AuthUser, studentId: number): boolean {
-  if (user.role === 'admin') return true;
+  if (isAdminRole(user.role)) return true;
 
   const enrollment = db.prepare(`
     SELECT e.class_id, e.academic_year_id, c.grade
@@ -210,9 +213,9 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
       return;
     }
 
-    // Server-side active verification & role rehydration on EVERY request
+    // Server-side active & verification check + role rehydration on EVERY request
     const user = db.prepare(`
-      SELECT id, username, email, full_name, role, is_active, token_version
+      SELECT id, username, email, full_name, role, is_active, account_status, must_change_password, token_version
       FROM users
       WHERE id = ?
     `).get(decoded.id) as any;
@@ -222,7 +225,23 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
       return;
     }
 
-    if (!user.is_active || user.is_active === 0) {
+    if (user.account_status === 'pending_verification') {
+      res.status(403).json({
+        error: 'Your account is pending administrator verification.',
+        code: 'ACCOUNT_PENDING_VERIFICATION'
+      });
+      return;
+    }
+
+    if (user.account_status === 'rejected') {
+      res.status(403).json({
+        error: 'Your registration was rejected by school administration.',
+        code: 'ACCOUNT_REJECTED'
+      });
+      return;
+    }
+
+    if (!user.is_active || user.is_active === 0 || user.account_status !== 'verified') {
       res.status(401).json({
         error: 'Authentication failed. Account has been deactivated.',
         code: 'USER_DEACTIVATED'
@@ -238,6 +257,25 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
       }
     }
 
+    // Enforce temporary password change before accessing protected endpoints
+    const mustChangePassword = Boolean(user.must_change_password);
+    if (mustChangePassword) {
+      const requestPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+      const allowedWhileTemp = [
+        '/api/auth/me',
+        '/api/auth/logout',
+        '/api/auth/change-password',
+        '/api/health'
+      ];
+      if (!allowedWhileTemp.includes(requestPath)) {
+        res.status(403).json({
+          error: 'Password reset required. Please change your temporary password before continuing.',
+          code: 'MUST_CHANGE_PASSWORD'
+        });
+        return;
+      }
+    }
+
     // Always rehydrate req.user from live server records to prevent stale JWT claims
     req.user = {
       id: user.id,
@@ -245,6 +283,8 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
       email: user.email,
       full_name: user.full_name,
       role: user.role,
+      account_status: user.account_status,
+      must_change_password: mustChangePassword,
       token_version: user.token_version
     };
 

@@ -1,5 +1,5 @@
 // SkoolSys Service Worker for Offline Fallback
-const CACHE_NAME = 'skoolsys-v1';
+const CACHE_NAME = 'skoolsys-v2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -27,14 +27,31 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Only cache GET requests for non-API routes
-  if (event.request.method === 'GET' && !event.request.url.includes('/api/')) {
+  const url = new URL(event.request.url);
+  // Only handle same-origin GET requests for non-API routes
+  if (
+    event.request.method === 'GET' &&
+    url.origin === self.location.origin &&
+    !url.pathname.startsWith('/api/')
+  ) {
     event.respondWith(
       caches.match(event.request).then((cachedResponse) => {
-        return (
-          cachedResponse ||
-          fetch(event.request).catch(() => caches.match('/index.html'))
-        );
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+        return fetch(event.request)
+          .then((networkResponse) => {
+            if (
+              networkResponse &&
+              networkResponse.status === 200 &&
+              (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.png') || url.pathname.endsWith('.svg'))
+            ) {
+              const cloned = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, cloned));
+            }
+            return networkResponse;
+          })
+          .catch(() => caches.match('/index.html'));
       })
     );
   }

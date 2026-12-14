@@ -1,39 +1,37 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
   HelpCircle,
-  RotateCw,
   Clock,
   X,
   ShieldAlert,
   ArrowRight,
   ChevronLeft,
   ChevronRight,
-  Activity,
   Moon,
-  Layers,
   Lock,
-  Coffee
+  Coffee,
+  CalendarDays
 } from 'lucide-react';
 import {
   Paper,
   Badge,
   Button,
   Group,
-  Stack,
   Text,
   Title,
-  Progress,
-  Modal,
-  Box,
-  SimpleGrid,
   Alert
 } from '@mantine/core';
 import { api } from '../api/client';
 import { EmptyState, LoadingState } from '../ui/mantine';
 import { useToast } from '../ui/useToast';
+import {
+  getColomboSecondsOfDay,
+  formatCountdown,
+  getNextPeriodCountdown
+} from '../utils/dateUtils';
 import './mobileClassroomStatus.css';
 
 interface Props {
@@ -53,30 +51,44 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
   const [activityNote, setActivityNote] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [conflictData, setConflictData] = useState<any | null>(null);
-
-  const fetchOverview = useCallback(async () => {
-    try {
-      const res = await api.getClassroomStatusOverview();
-      setData(res);
-
-      // Reset selectedSectionId if the selected section no longer exists in refreshed data
-      if (selectedSectionId !== null && res.sections && !res.sections.some((s: any) => s.id === selectedSectionId)) {
-        setSelectedSectionId(null);
-      }
-    } catch (err: any) {
-      addToast({
-        title: 'Error loading classrooms',
-        message: err.message || 'Unable to connect to school server.',
-        type: 'error'
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedSectionId, addToast]);
+  const [nowColomboSec, setNowColomboSec] = useState<number>(() => getColomboSecondsOfDay());
 
   useEffect(() => {
-    fetchOverview();
-  }, [fetchOverview]);
+    let cancelled = false;
+    api.getClassroomStatusOverview()
+      .then((res) => {
+        if (cancelled) return;
+        setData(res);
+        setSelectedSectionId((prevId) => {
+          if (prevId !== null && res.sections && !res.sections.some((s: any) => s.id === prevId)) {
+            return null;
+          }
+          return prevId;
+        });
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        addToast({
+          title: 'Error loading classrooms',
+          message: err.message || 'Unable to connect to school server.',
+          type: 'error'
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [addToast]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowColomboSec(getColomboSecondsOfDay());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const sections: any[] = data?.sections || [];
   const activeSection = selectedSectionId !== null ? sections.find((s: any) => s.id === selectedSectionId) || null : null;
@@ -92,7 +104,6 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
 
   const completedCount = classes.filter(isRecordedClass).length;
   const totalCount = classes.length;
-  const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
   // Overall school/supervisor metrics across all assigned sections based on verified records
   const totalSchoolClasses = sections.reduce((acc: number, s: any) => acc + (s.classes?.length || 0), 0);
@@ -100,7 +111,6 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
     (acc: number, s: any) => acc + (s.classes?.filter(isRecordedClass)?.length || 0),
     0
   );
-  const overallProgressPct = totalSchoolClasses > 0 ? Math.round((totalSchoolCompleted / totalSchoolClasses) * 100) : 0;
 
   // Enforce: Walkthrough status can only be taken during active teaching periods
   const isTeachingPeriodActive = Boolean(
@@ -108,6 +118,11 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
     context?.state === 'active' &&
     context?.periodNumber &&
     !context?.isBreak
+  );
+
+  const nextPeriodCountdown = useMemo(
+    () => getNextPeriodCountdown(context, nowColomboSec),
+    [context, nowColomboSec]
   );
 
   const openClassSheet = (cls: any) => {
@@ -221,68 +236,111 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
   };
 
   const renderPeriodBadge = () => {
-    if (isTeachingPeriodActive) {
-      return (
-        <Badge
-          color="green"
-          variant="filled"
-          size="md"
-          leftSection={<Clock size={13} aria-hidden="true" />}
-        >
-          {context?.periodNumber ? `Period ${context.periodNumber} • Teaching Active` : 'Teaching Active'}
-        </Badge>
-      );
-    }
-
-    if (!context?.configured) {
-      return (
-        <Badge color="yellow" variant="light" size="md" leftSection={<AlertTriangle size={13} />}>
-          Timetable Unconfigured
-        </Badge>
-      );
-    }
-
-    if (context?.isBreak) {
-      return (
-        <Badge color="yellow" variant="filled" size="md" leftSection={<Coffee size={13} />}>
-          {context?.periodName || 'Break / Interval'}
-        </Badge>
-      );
-    }
-
-    if (context?.state === 'after_school') {
-      return (
-        <Badge color="gray" variant="filled" size="md" leftSection={<Moon size={13} />}>
-          School Day Ended
-        </Badge>
-      );
-    }
-
-    if (context?.state === 'before_school') {
-      return (
-        <Badge color="blue" variant="filled" size="md" leftSection={<Clock size={13} />}>
-          Before School
-        </Badge>
-      );
-    }
-
-    if (context?.state === 'weekend') {
-      return (
-        <Badge color="gray" variant="filled" size="md" leftSection={<Clock size={13} />}>
-          Weekend
-        </Badge>
-      );
-    }
+    const periodBadge = isTeachingPeriodActive ? (
+      <span className="mcs-period-badge live">
+        <span className="mcs-live-dot" aria-hidden="true" />
+        <span>{context?.periodNumber ? `Period ${context.periodNumber}` : 'Active'}</span>
+      </span>
+    ) : !context?.configured ? (
+      <span className="mcs-period-badge unconfigured">
+        <AlertTriangle size={13} aria-hidden="true" />
+        <span>Timetable Unconfigured</span>
+      </span>
+    ) : context?.isBreak ? (
+      <span className="mcs-period-badge warning">
+        <Coffee size={13} aria-hidden="true" />
+        <span>{context?.periodName || 'Break / Interval'}</span>
+      </span>
+    ) : context?.state === 'after_school' ? (
+      <span className="mcs-period-badge muted">
+        <Moon size={13} aria-hidden="true" />
+        <span>School Day Ended</span>
+      </span>
+    ) : context?.state === 'before_school' ? (
+      <span className="mcs-period-badge info">
+        <Clock size={13} aria-hidden="true" />
+        <span>Before School</span>
+      </span>
+    ) : context?.state === 'holiday' ? (
+      <span className="mcs-period-badge muted">
+        <CalendarDays size={13} aria-hidden="true" />
+        <span>{context?.calendarOverride?.title || 'Holiday'}</span>
+      </span>
+    ) : context?.state === 'weekend' ? (
+      <span className="mcs-period-badge muted">
+        <Clock size={13} aria-hidden="true" />
+        <span>Weekend</span>
+      </span>
+    ) : (
+      <span className="mcs-period-badge muted">
+        <Lock size={13} aria-hidden="true" />
+        <span>Walkthrough Inactive</span>
+      </span>
+    );
 
     return (
-      <Badge color="gray" variant="filled" size="md" leftSection={<Lock size={13} />}>
-        Walkthrough Inactive
-      </Badge>
+      <div className="mcs-header-status">
+        {periodBadge}
+        {nextPeriodCountdown && (
+          <div
+            className={`mcs-next-countdown ${nextPeriodCountdown.isUrgent ? 'urgent' : ''}`}
+            title={`Time remaining until ${nextPeriodCountdown.label.replace(/^Next:\s*/, '')}`}
+            aria-label={`${nextPeriodCountdown.label}, ${formatCountdown(nextPeriodCountdown.remainingSeconds)} remaining`}
+          >
+            <Clock size={13} aria-hidden="true" />
+            <span className="mcs-countdown-timer">
+              {formatCountdown(nextPeriodCountdown.remainingSeconds)}
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderCalendarOverrideNotice = () => {
+    const override = context?.calendarOverride;
+    if (!override) return null;
+
+    const title =
+      override.dayType === 'holiday'
+        ? `Holiday: ${override.title}`
+        : override.dayType === 'exam_day'
+          ? `Exam Day: ${override.title}`
+          : override.dayType === 'special_school_day'
+            ? `Special School Day: ${override.title}`
+            : `Calendar Override: ${override.title}`;
+
+    const color =
+      override.dayType === 'holiday'
+        ? 'red'
+        : override.dayType === 'exam_day'
+          ? 'indigo'
+          : override.dayType === 'special_school_day'
+            ? 'teal'
+            : 'orange';
+
+    const timetableNote = override.timetableDayOverride
+      ? ` Following the ${override.timetableDayOverride.charAt(0).toUpperCase() + override.timetableDayOverride.slice(1)} bell timetable.`
+      : '';
+
+    return (
+      <Alert icon={<CalendarDays size={18} />} color={color} radius="md">
+        <Text size="xs" fw={700} mb={2}>
+          {title}
+        </Text>
+        <Text size="xs" fw={500}>
+          {override.isSchoolDay
+            ? `School is open today under a calendar override.${timetableNote}`
+            : 'School is marked closed today in the Yearly School Calendar. Walkthrough recording is closed.'}
+          {override.description ? ` ${override.description}` : ''}
+        </Text>
+      </Alert>
     );
   };
 
   const renderPeriodNotice = () => {
     if (isTeachingPeriodActive) return null;
+    if (context?.state === 'holiday' && context?.calendarOverride) return null;
 
     let icon = <Clock size={18} />;
     let color = 'gray';
@@ -294,6 +352,11 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
       color = 'yellow';
       title = 'Timetable Not Configured';
       desc = 'Official bell schedule has not been configured yet. Walkthrough status can only be recorded during teaching periods.';
+    } else if (context?.state === 'holiday') {
+      icon = <CalendarDays size={18} />;
+      color = 'red';
+      title = context?.calendarOverride?.title ? `Holiday: ${context.calendarOverride.title}` : 'School Holiday';
+      desc = context?.message || 'School is marked closed today in the Yearly School Calendar. Walkthrough recording is closed.';
     } else if (context?.isBreak) {
       icon = <Coffee size={18} />;
       color = 'yellow';
@@ -352,30 +415,22 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
                     <ChevronLeft size={18} />
                   </Button>
                 )}
-                <Title order={3} className="mcs-title">
-                  Walkthrough Status
-                </Title>
+                <div>
+                  <Title order={3} className="mcs-title">
+                    Walkthrough Status
+                  </Title>
+                  <Text size="xs" c="dimmed">
+                    {totalSchoolCompleted} / {totalSchoolClasses} Classrooms Checked
+                  </Text>
+                </div>
               </Group>
 
               {renderPeriodBadge()}
             </Group>
-
-            {/* Overall School / Supervisor Walkthrough Progress */}
-            <div className="mcs-progress-bar-wrap">
-              <Progress
-                value={overallProgressPct}
-                color={overallProgressPct === 100 ? 'green' : 'blue'}
-                size="sm"
-                radius="xl"
-                style={{ flex: 1 }}
-              />
-              <Text size="xs" fw={700} c="dimmed" className="mcs-progress-text">
-                {totalSchoolCompleted} / {totalSchoolClasses} Checked ({overallProgressPct}%)
-              </Text>
-            </div>
           </Paper>
 
-          {/* Period Notice Banner (if inactive or break) */}
+          {/* Period & Calendar Notice Banners */}
+          {renderCalendarOverrideNotice()}
           {renderPeriodNotice()}
 
           {/* Section Cards */}
@@ -407,12 +462,13 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
                   const secOther = secClasses.filter((c: any) => c.status === 'other_activity').length;
                   const secChecked = secClasses.filter(isRecordedClass).length;
                   const secPending = secTotal - secChecked;
-                  const secProgress = secTotal > 0 ? Math.round((secChecked / secTotal) * 100) : 0;
+                  const isSectionComplete = secTotal > 0 && secChecked === secTotal;
+                  const hasAnyChecked = secChecked > 0;
 
                   return (
                     <div
                       key={sec.id}
-                      className="mcs-section-card"
+                      className={`mcs-section-card ${isSectionComplete ? 'complete' : ''}`}
                       role="button"
                       tabIndex={0}
                       onClick={() => setSelectedSectionId(sec.id)}
@@ -435,28 +491,15 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
                         </div>
                         <div className="mcs-section-card-action">
                           <Badge
-                            color={secProgress === 100 && secTotal > 0 ? 'green' : secProgress > 0 ? 'blue' : 'gray'}
-                            variant={secProgress === 100 && secTotal > 0 ? 'filled' : 'light'}
+                            color={isSectionComplete ? 'green' : hasAnyChecked ? 'blue' : 'gray'}
+                            variant={isSectionComplete ? 'filled' : 'light'}
                             size="sm"
+                            style={{ textTransform: 'none' }}
                           >
-                            {secProgress === 100 && secTotal > 0 ? 'Complete' : `${secChecked}/${secTotal} Checked`}
+                            {isSectionComplete ? 'Complete' : `${secChecked}/${secTotal} Checked`}
                           </Badge>
                           <ChevronRight size={18} className="mcs-section-chevron" />
                         </div>
-                      </div>
-
-                      {/* Section Progress Bar */}
-                      <div className="mcs-section-progress-wrap">
-                        <div className="mcs-section-progress-meta">
-                          <span>Walkthrough Progress</span>
-                          <span>{secProgress}%</span>
-                        </div>
-                        <Progress
-                          value={secProgress}
-                          color={secProgress === 100 && secTotal > 0 ? 'green' : secProgress > 0 ? 'blue' : 'gray'}
-                          size="xs"
-                          radius="xl"
-                        />
                       </div>
 
                       {/* Status Chips Row */}
@@ -511,30 +554,17 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
                     {activeSection?.name || 'Classroom Walkthrough'}
                   </Title>
                   <Text size="xs" c="dimmed">
-                    Classroom Walkthrough Status
+                    {completedCount} / {totalCount} Classrooms Checked
                   </Text>
                 </div>
               </Group>
 
               {renderPeriodBadge()}
             </Group>
-
-            {/* Section Walkthrough Progress */}
-            <div className="mcs-progress-bar-wrap">
-              <Progress
-                value={progressPct}
-                color={progressPct === 100 ? 'green' : 'blue'}
-                size="sm"
-                radius="xl"
-                style={{ flex: 1 }}
-              />
-              <Text size="xs" fw={700} c="dimmed" className="mcs-progress-text">
-                {completedCount} / {totalCount} Checked ({progressPct}%)
-              </Text>
-            </div>
           </Paper>
 
-          {/* Period Notice Banner (if inactive or break) */}
+          {/* Period & Calendar Notice Banners */}
+          {renderCalendarOverrideNotice()}
           {renderPeriodNotice()}
 
           {/* Classrooms Grid for Selected Section */}

@@ -2,26 +2,22 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Users,
   CalendarCheck,
-  School,
   TrendingUp,
   ArrowRight,
   Clock,
   CheckCircle2,
   AlertTriangle,
   UserCheck,
-  ShieldCheck,
   RefreshCw,
   Smartphone,
-  Layers,
   FileSpreadsheet,
   Activity,
   Calendar,
-  ChevronRight,
   Info
 } from 'lucide-react';
 import { api } from '../api/client';
 import { getColomboCivilDate } from '../utils/dateUtils';
-import { SCHOOL_PROFILE } from '../config/schoolConfig';
+import { isUserAdmin } from '../utils/authUtils';
 import {
   getUnsyncedWorkSummary,
   getPendingAttendanceQueue,
@@ -39,7 +35,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
   // Determine user role and authorization scope
   const userAuthorizations: any[] = user?.authorizations || [];
   const isLeadership =
-    user?.role === 'admin' ||
+    isUserAdmin(user) ||
+    user?.role === 'section_head' ||
     userAuthorizations.some((a) =>
       ['principal', 'vice_principal_academic', 'section_head'].includes(a.auth_role)
     );
@@ -85,7 +82,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
   const [dashboardSummary, setDashboardSummary] = useState<any | null>(null);
 
   // Teacher selected class (for teachers with multiple classes)
-  const [teacherSelectedClassId, setTeacherSelectedClassId] = useState<number | null>(null);
+  const [teacherSelectedClassId] = useState<number | null>(null);
 
   const loadDashboardData = useCallback(async () => {
     try {
@@ -113,7 +110,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
       let totalLate = 0;
       let totalExcused = 0;
       const totalEnrolled = summaryRes?.stats?.totalStudents ??
-        (studentsRes.count || (studentsRes.students ? studentsRes.students.length : 220));
+        (studentsRes.count ?? (studentsRes.students ? studentsRes.students.length : 0));
       let recordedClasses = 0;
 
       const dailyClasses = dailyRes.classes || [];
@@ -142,15 +139,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
         ? summaryRes.stats.attendanceRate
         : (recordedClasses > 0 && totalMarked > 0 ? Math.round((totalPresent / totalMarked) * 100) : null);
 
-      // Sourced active teaching faculty count
+      // Sourced active verified staff count
       let facultyCount = 0;
-      if (user?.role === 'admin') {
+      if (isUserAdmin(user)) {
         try {
-          const usersRes = await api.getUsers();
-          const activeFaculty = (usersRes.users || []).filter(
-            (u: any) => u.is_active && (u.role === 'class_teacher' || u.role === 'admin')
-          );
-          facultyCount = activeFaculty.length;
+          const staffRes = await api.getStaff({ status: 'verified' });
+          facultyCount = (staffRes.staff || staffRes.teachers || []).length;
         } catch {
           const uniqueTeachers = new Set(classes.map((c: any) => c.class_teacher_name).filter(Boolean));
           facultyCount = uniqueTeachers.size;
@@ -160,7 +154,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
         facultyCount = uniqueTeachers.size;
       }
 
-      const totalClassCount = summaryRes?.stats?.totalClasses || (classes.length > 0 ? classes.length : 18);
+      const totalClassCount = summaryRes?.stats?.totalClasses ?? classes.length;
       const unsubmittedCount = Math.max(0, totalClassCount - recordedClasses);
 
       setStats({
@@ -173,11 +167,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
         excusedCount: totalExcused,
         submittedClassesCount: recordedClasses,
         unsubmittedClassesCount: unsubmittedCount,
-        staffCount: facultyCount || 12
+        staffCount: facultyCount
       });
 
       // Recent audit activity logs
-      if (user?.role === 'admin') {
+      if (isUserAdmin(user)) {
         if (summaryRes?.recentLogs && summaryRes.recentLogs.length > 0) {
           setRecentLogs(summaryRes.recentLogs.slice(0, 6));
         } else {
@@ -210,7 +204,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
   }, [user]);
 
   useEffect(() => {
-    loadDashboardData();
+    const timer = setTimeout(() => {
+      void loadDashboardData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadDashboardData]);
 
   // Identify teacher's assigned classes list
@@ -323,6 +320,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
   // Classroom Monitoring State Derivation
   const classroomMonitoringState = useMemo(() => {
     const ctx = classroomOverview?.context;
+    if (ctx?.state === 'holiday') {
+      const override = ctx.calendarOverride;
+      return {
+        statusBadge: override?.dayType === 'other_override' ? 'Special Closure' : 'Holiday',
+        badgeColor: 'warning',
+        headline: override?.title || 'School Closed',
+        meta: override?.description || 'Declared non-school day via Yearly School Calendar',
+        isActivePeriod: false,
+        isConfigured: true
+      };
+    }
+
     if (!ctx || !ctx.configured) {
       return {
         statusBadge: 'Setup Required',
@@ -381,13 +390,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
     // Active teaching period
     const periodNum = ctx.periodNumber || 1;
     const teachingCount = classroomOverview?.summary?.teaching ?? 0;
-    const totalClasses = classroomOverview?.summary?.totalClasses ?? stats.classesCount;
+    const totalClasses = classroomOverview?.summary?.total ?? stats.classesCount;
+    const overrideNote = ctx.calendarOverride
+      ? ` • ${ctx.calendarOverride.title}`
+      : '';
 
     return {
       statusBadge: `Period ${periodNum} Active`,
       badgeColor: 'success',
       headline: `Period ${periodNum}`,
-      meta: `${teachingCount} of ${totalClasses} classes in instruction`,
+      meta: `${teachingCount} of ${totalClasses} classes in instruction${overrideNote}`,
       isActivePeriod: true,
       isConfigured: true
     };
@@ -437,7 +449,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
         description: 'Live walkthrough tracking requires configured period start and end times.',
         type: 'info',
         actionLabel: 'Configure',
-        onAction: () => onNavigate('admin')
+        onAction: () => onNavigate('settings')
       });
     }
 
@@ -460,39 +472,53 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
   const formattedLogs = useMemo(() => {
     return recentLogs.map((log) => {
       const action = log.action || '';
+      let parsedDetails: Record<string, any> = {};
+      if (log.details && typeof log.details === 'string') {
+        try {
+          parsedDetails = JSON.parse(log.details);
+        } catch {
+          parsedDetails = {};
+        }
+      } else if (log.details && typeof log.details === 'object') {
+        parsedDetails = log.details;
+      }
+
       let title = '';
       let detailText = '';
 
       if (action === 'ATTENDANCE_SUBMIT') {
         title = 'Submitted class attendance register';
-        detailText = log.details?.className || (log.entity_id ? `Class #${log.entity_id}` : 'Class register');
+        detailText = parsedDetails.className || (parsedDetails.classId ? `Class #${parsedDetails.classId}` : (log.entity_id ? `Class #${log.entity_id}` : 'Class register'));
       } else if (action === 'ATTENDANCE_UPDATE') {
         title = 'Corrected attendance register';
-        detailText = log.details?.className || (log.entity_id ? `Class #${log.entity_id}` : 'Class register');
-      } else if (action === 'CLASSROOM_STATUS_RECORD') {
-        title = 'Recorded live classroom status';
-        detailText = log.details?.className ? `${log.details.className} • ${log.details.status}` : 'Class walkthrough';
-      } else if (action === 'TEACHER_ASSIGN') {
+        detailText = parsedDetails.className || (parsedDetails.classId ? `Class #${parsedDetails.classId}` : (log.entity_id ? `Class #${log.entity_id}` : 'Class register'));
+      } else if (action === 'CLASSROOM_STATUS_RECORD' || action === 'CLASSROOM_STATUS_UPDATE') {
+        title = action === 'CLASSROOM_STATUS_UPDATE' ? 'Updated live classroom status' : 'Recorded live classroom status';
+        const statusLabel = parsedDetails.newStatus || parsedDetails.status;
+        detailText = parsedDetails.className ? `${parsedDetails.className}${statusLabel ? ` • ${statusLabel}` : ''}` : 'Class walkthrough';
+      } else if (action === 'CLASS_TEACHER_ASSIGN' || action === 'ASSIGNMENT_CREATE' || action === 'TEACHER_ASSIGN') {
         title = 'Updated teacher assignment';
-        detailText = log.details?.teacherName || 'Faculty role assignment';
-      } else if (action === 'USER_CREATE') {
+        detailText = parsedDetails.teacherName || parsedDetails.className || 'Faculty role assignment';
+      } else if (action === 'USER_CREATE' || action === 'STAFF_CREATE') {
         title = 'Provisioned user account';
-        detailText = log.details?.username || 'Staff member';
+        detailText = parsedDetails.full_name || parsedDetails.username || parsedDetails.email || 'Staff member';
       } else if (action === 'STUDENT_CREATE') {
         title = 'Enrolled new student';
-        detailText = log.details?.admissionNo ? `Index #${log.details.admissionNo}` : 'Student record';
+        const idxNo = parsedDetails.admission_no || parsedDetails.admissionNo;
+        detailText = idxNo ? `Index #${idxNo}` : 'Student record';
       } else if (action === 'STUDENT_UPDATE') {
         title = 'Updated student record';
-        detailText = log.details?.admissionNo ? `Index #${log.details.admissionNo}` : 'Student profile';
-      } else if (action === 'TIMETABLE_UPDATE') {
+        const idxNo = parsedDetails.admission_no || parsedDetails.admissionNo;
+        detailText = idxNo ? `Index #${idxNo}` : 'Student profile';
+      } else if (action === 'TIMETABLE_CONFIG_UPDATE' || action === 'UPDATE_DAILY_TIMETABLE' || action === 'TIMETABLE_UPDATE') {
         title = 'Updated school timetable';
-        detailText = 'Nine-period bell schedule';
+        detailText = parsedDetails.day ? `${parsedDetails.day} schedule` : 'School bell schedule';
       } else if (action === 'USER_LOGIN') {
         title = 'User signed in';
         detailText = 'Web portal session';
       } else {
         title = action.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c: string) => c.toUpperCase());
-        detailText = typeof log.details === 'string' ? log.details : '';
+        detailText = parsedDetails.message || parsedDetails.className || (log.entity_id ? `${log.entity_type} #${log.entity_id}` : '');
       }
 
       let timeDisplay = '—';
@@ -964,7 +990,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
                   </p>
                   <button
                     type="button"
-                    onClick={() => onNavigate('admin')}
+                    onClick={() => onNavigate('settings')}
                     className="btn btn-primary btn-sm"
                   >
                     Configure Timetable

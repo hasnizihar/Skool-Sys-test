@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { db } from '../db/database.js';
 import { getColomboCivilDate } from '../utils/dateUtils.js';
+import { getCalendarOverrideByDate, CalendarDayType } from './schoolCalendarService.js';
 
 export interface SchoolPeriod {
   id: number;
@@ -25,7 +26,7 @@ export interface TimetableConfig {
 
 export interface ActivePeriodContext {
   configured: boolean;
-  state: 'active' | 'break' | 'before_school' | 'after_school' | 'weekend' | 'unconfigured';
+  state: 'active' | 'break' | 'before_school' | 'after_school' | 'weekend' | 'holiday' | 'unconfigured';
   periodNumber: number | null;
   periodName: string | null;
   startTime: string | null;
@@ -36,6 +37,14 @@ export interface ActivePeriodContext {
   message: string;
   autoSelectedPeriod?: number;
   livePeriodNumber?: number | null;
+  calendarOverride?: {
+    id: number;
+    dayType: CalendarDayType;
+    title: string;
+    description: string | null;
+    isSchoolDay: boolean;
+    timetableDayOverride: string | null;
+  } | null;
   availablePeriods: Array<{
     periodNumber: number | null;
     rawSlot?: number;
@@ -116,7 +125,16 @@ export function getTimetableConfig(targetDb: DatabaseSync = db): TimetableConfig
 
   const schoolDaysStr = map.get('school_days') || '1,2,3,4,5';
   const schoolDays = schoolDaysStr.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
-  const isConfigured = map.get('is_configured') === '1' && periods.length >= 9;
+  let hasDailyTeachingSchedules = false;
+  try {
+    const dailyRow = targetDb
+      .prepare("SELECT COUNT(*) as cnt FROM school_daily_period_schedules WHERE is_active = 1 AND period_type = 'teaching'")
+      .get() as { cnt: number } | undefined;
+    hasDailyTeachingSchedules = Number(dailyRow?.cnt || 0) > 0;
+  } catch {
+    hasDailyTeachingSchedules = false;
+  }
+  const isConfigured = map.get('is_configured') === '1' && (periods.length >= 9 || hasDailyTeachingSchedules);
 
   return {
     timezone: map.get('timezone') || 'Asia/Colombo',
@@ -210,6 +228,29 @@ export function resolveActivePeriodContext(
   const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
   const dayName = dayNames[dayOfWeek];
 
+  let calendarOverrideRow: ReturnType<typeof getCalendarOverrideByDate> = null;
+  try {
+    calendarOverrideRow = getCalendarOverrideByDate(schoolDate, targetDb);
+  } catch {
+    calendarOverrideRow = null;
+  }
+
+  const calendarOverride = calendarOverrideRow
+    ? {
+        id: calendarOverrideRow.id,
+        dayType: calendarOverrideRow.day_type,
+        title: calendarOverrideRow.title,
+        description: calendarOverrideRow.description,
+        isSchoolDay: calendarOverrideRow.is_school_day === 1,
+        timetableDayOverride: calendarOverrideRow.timetable_day_override
+      }
+    : null;
+
+  const effectiveScheduleDay =
+    calendarOverride?.isSchoolDay && calendarOverride.timetableDayOverride
+      ? calendarOverride.timetableDayOverride
+      : dayName;
+
   let dailyPeriods: any[] = [];
   try {
     dailyPeriods = targetDb.prepare(`
@@ -217,7 +258,17 @@ export function resolveActivePeriodContext(
       FROM school_daily_period_schedules
       WHERE day_of_week = ? AND is_active = 1
       ORDER BY start_time ASC, period_number ASC
-    `).all(dayName) as any[];
+    `).all(effectiveScheduleDay) as any[];
+
+    // If a Special Weekend School Day has no explicit schedule override and Saturday/Sunday is empty, fall back to Monday schedule
+    if (dailyPeriods.length === 0 && calendarOverride?.isSchoolDay && (effectiveScheduleDay === 'saturday' || effectiveScheduleDay === 'sunday')) {
+      dailyPeriods = targetDb.prepare(`
+        SELECT period_number, name, start_time, end_time, period_type, is_active, sort_order
+        FROM school_daily_period_schedules
+        WHERE day_of_week = 'monday' AND is_active = 1
+        ORDER BY start_time ASC, period_number ASC
+      `).all() as any[];
+    }
   } catch {
     dailyPeriods = [];
   }
@@ -270,7 +321,27 @@ export function resolveActivePeriodContext(
   }>;
   const autoSelectedPeriod = matchPeriodByTime(currentTime, teachingPeriods);
 
-  // 1. Unconfigured State
+  // 1. Calendar Override Closed Day (Holidays & Declared Non-School Days override regular and unconfigured states)
+  if (calendarOverride && !calendarOverride.isSchoolDay) {
+    return {
+      configured: true,
+      state: 'holiday',
+      periodNumber: null,
+      periodName: null,
+      startTime: null,
+      endTime: null,
+      schoolDate,
+      currentTime,
+      isBreak: false,
+      message: `${calendarOverride.dayType === 'holiday' ? 'Holiday' : 'School Closed'}: ${calendarOverride.title}`,
+      autoSelectedPeriod,
+      calendarOverride,
+      availablePeriods,
+      breakInfo
+    };
+  }
+
+  // 2. Unconfigured State
   if (!config.isConfigured || availablePeriods.length === 0) {
     return {
       configured: false,
@@ -284,12 +355,13 @@ export function resolveActivePeriodContext(
       isBreak: false,
       message: 'Official school timetable configuration is pending. The Principal must configure the periods in settings.',
       autoSelectedPeriod,
+      calendarOverride,
       availablePeriods,
       breakInfo
     };
   }
 
-  // 2. Explicit Period Override (for reviewing historical/specific teaching periods)
+  // 3. Explicit Period Override (for reviewing historical/specific teaching periods)
   if (overridePeriod !== undefined && overridePeriod !== null) {
     const pNum = Number(overridePeriod);
     const selected = availablePeriods.find((p) => p.periodNumber === pNum && p.isTeaching);
@@ -306,14 +378,16 @@ export function resolveActivePeriodContext(
         isBreak: false,
         message: `${selected.name} (${selected.startTime} - ${selected.endTime})`,
         autoSelectedPeriod,
+        calendarOverride,
         availablePeriods,
         breakInfo
       };
     }
   }
 
-  // 3. Weekend / Non-school day check (only if not an override date)
-  if (!overrideDate && !config.schoolDays.includes(dayOfWeek)) {
+  // 3. Weekend / Non-school day check (bypassed if calendarOverride marks today as an active school day)
+  const isOverrideOpenDay = Boolean(calendarOverride && calendarOverride.isSchoolDay);
+  if (!isOverrideOpenDay && !config.schoolDays.includes(dayOfWeek)) {
     return {
       configured: true,
       state: 'weekend',
@@ -326,6 +400,7 @@ export function resolveActivePeriodContext(
       isBreak: false,
       message: 'Outside active school days (Weekend)',
       autoSelectedPeriod,
+      calendarOverride,
       availablePeriods,
       breakInfo
     };
@@ -350,6 +425,7 @@ export function resolveActivePeriodContext(
       isBreak: true,
       message: `${activeNonTeaching.name} in progress (${activeNonTeaching.startTime} - ${activeNonTeaching.endTime}). No teaching periods are active during this interval.`,
       autoSelectedPeriod,
+      calendarOverride,
       availablePeriods,
       breakInfo: {
         afterPeriod: 0,
@@ -377,6 +453,7 @@ export function resolveActivePeriodContext(
         isBreak: true,
         message: `${config.breakName} in progress (${config.breakStartTime} - ${config.breakEndTime})`,
         autoSelectedPeriod,
+        calendarOverride,
         availablePeriods,
         breakInfo
       };
@@ -404,6 +481,7 @@ export function resolveActivePeriodContext(
       isBreak: false,
       message: `Before school hours. School commences at ${firstEvent.startTime}${firstTeaching ? ` (Period 1 commences at ${firstTeaching.startTime})` : ''}.`,
       autoSelectedPeriod,
+      calendarOverride,
       availablePeriods,
       breakInfo
     };
@@ -422,6 +500,7 @@ export function resolveActivePeriodContext(
       isBreak: false,
       message: `School day concluded at ${lastEvent.endTime}.`,
       autoSelectedPeriod,
+      calendarOverride,
       availablePeriods,
       breakInfo
     };
@@ -445,6 +524,7 @@ export function resolveActivePeriodContext(
         isBreak: false,
         message: `${p.name} in progress (${p.startTime} - ${p.endTime})`,
         autoSelectedPeriod,
+        calendarOverride,
         availablePeriods,
         breakInfo
       };
@@ -468,6 +548,7 @@ export function resolveActivePeriodContext(
         isBreak: false,
         message: `Transition between ${sortedTeaching[i].name} and ${sortedTeaching[i + 1].name}`,
         autoSelectedPeriod,
+        calendarOverride,
         availablePeriods,
         breakInfo
       };
@@ -487,6 +568,7 @@ export function resolveActivePeriodContext(
     isBreak: false,
     message: 'Period transition interval',
     autoSelectedPeriod,
+    calendarOverride,
     availablePeriods,
     breakInfo
   };

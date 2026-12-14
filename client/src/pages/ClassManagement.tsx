@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Card,
   Table,
-  Badge,
   Button,
   Group,
   Stack,
@@ -24,22 +23,20 @@ import {
   Search,
   Edit2,
   Trash2,
-  Users,
-  Layers,
   AlertCircle,
-  UserCheck,
-  Check,
+  ExternalLink,
+  Users,
   X
 } from 'lucide-react';
 import { api } from '../api/client';
 import {
-  SectionHeader,
   ConfirmModal,
   EmptyState,
   LoadingState,
   ErrorState,
   showAppNotification
 } from '../ui/mantine';
+import './classManagement.css';
 
 interface ClassItem {
   id: number;
@@ -53,14 +50,22 @@ interface ClassItem {
   class_teachers?: Array<{ id: number; full_name: string; email: string }>;
 }
 
+const cleanTeacherLabel = (name?: string | null): string => {
+  if (!name) return '';
+  return name
+    .replace(/^DEMO ONLY:\s*/i, '')
+    .replace(/\s*\(Synthetic[^)]*\)/i, '')
+    .trim();
+};
+
 export interface ClassManagementProps {
   onClassChanged?: () => void;
+  onNavigateToStaff?: () => void;
 }
 
-export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged }) => {
+export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged, onNavigateToStaff }) => {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [sections, setSections] = useState<any[]>([]);
-  const [teachers, setTeachers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,7 +83,6 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
       grade: '8',
       name: '',
       section_id: '',
-      class_teacher_id: '',
     },
     validate: {
       name: isNotEmpty('Class name is required (e.g. Grade 8-C)'),
@@ -88,7 +92,6 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
       grade: Number(values.grade),
       name: values.name.trim(),
       section_id: values.section_id ? Number(values.section_id) : undefined,
-      class_teacher_id: values.class_teacher_id ? Number(values.class_teacher_id) : undefined,
     }),
   });
 
@@ -102,7 +105,6 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
       grade: '8',
       name: '',
       section_id: '',
-      class_teacher_id: '',
     },
     validate: {
       name: isNotEmpty('Class name cannot be empty'),
@@ -112,7 +114,6 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
       grade: Number(values.grade),
       name: values.name.trim(),
       section_id: values.section_id ? Number(values.section_id) : null,
-      class_teacher_id: values.class_teacher_id ? Number(values.class_teacher_id) : null,
     }),
   });
 
@@ -120,29 +121,17 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
   const [deletingClass, setDeletingClass] = useState<ClassItem | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
-  // Manage Teachers Modal
-  const [showTeachersModal, setShowTeachersModal] = useState(false);
-  const [selectedClassForTeachers, setSelectedClassForTeachers] = useState<ClassItem | null>(null);
-  const [newTeacherId, setNewTeacherId] = useState<string>('');
-  const [teacherAssignLoading, setTeacherAssignLoading] = useState(false);
-
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const [classesRes, sectionsRes, usersRes] = await Promise.all([
+      const [classesRes, sectionsRes] = await Promise.all([
         api.getClasses(),
-        api.getSections().catch(() => ({ sections: [] })),
-        api.getUsers().catch(() => ({ users: [] }))
+        api.getSections().catch(() => ({ sections: [] }))
       ]);
 
       setClasses(classesRes.classes || []);
       setSections(sectionsRes.sections || []);
-      setTeachers(
-        (usersRes.users || []).filter(
-          (u: any) => u.is_active && ['class_teacher', 'admin'].includes(u.role)
-        )
-      );
     } catch (err: any) {
       setError(err.message || 'Failed to load school classes and sections.');
     } finally {
@@ -151,8 +140,13 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
   }, []);
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadData]);
+
+  const isFiltered = Boolean(searchQuery.trim() || selectedGrade || selectedSection);
 
   // Filtered classes
   const filteredClasses = useMemo(() => {
@@ -161,7 +155,12 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
         const q = searchQuery.toLowerCase().trim();
         const matchesName = c.name?.toLowerCase().includes(q);
         const matchesSection = c.section_name?.toLowerCase().includes(q);
-        if (!matchesName && !matchesSection) return false;
+        const matchesTeacher = c.class_teachers?.some(
+          (t) =>
+            t.full_name?.toLowerCase().includes(q) ||
+            cleanTeacherLabel(t.full_name).toLowerCase().includes(q)
+        );
+        if (!matchesName && !matchesSection && !matchesTeacher) return false;
       }
       if (selectedGrade && Number(selectedGrade) !== c.grade) {
         return false;
@@ -211,7 +210,6 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
       grade: String(c.grade),
       name: c.name,
       section_id: c.section_id ? String(c.section_id) : '',
-      class_teacher_id: c.class_teacher_id ? String(c.class_teacher_id) : ''
     });
     setShowEditModal(true);
   };
@@ -257,44 +255,11 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
     }
   };
 
-  // Manage Class Teachers: Add teacher
-  const handleAddClassTeacher = async () => {
-    if (!selectedClassForTeachers || !newTeacherId) return;
-
-    try {
-      setTeacherAssignLoading(true);
-      await api.assignClassTeacher(selectedClassForTeachers.id, Number(newTeacherId));
-      showAppNotification.success('Teacher Assigned', 'Class teacher assigned successfully.');
-      setNewTeacherId('');
-      const updatedClasses = await api.getClasses();
-      setClasses(updatedClasses.classes || []);
-      const ref = (updatedClasses.classes || []).find((c: any) => c.id === selectedClassForTeachers.id);
-      if (ref) setSelectedClassForTeachers(ref);
-      onClassChanged?.();
-    } catch (err: any) {
-      showAppNotification.error('Assignment Error', err.message || 'Failed to assign class teacher.');
-    } finally {
-      setTeacherAssignLoading(false);
-    }
-  };
-
-  // Manage Class Teachers: Remove teacher
-  const handleRemoveClassTeacher = async (teacherId: number) => {
-    if (!selectedClassForTeachers) return;
-
-    try {
-      setTeacherAssignLoading(true);
-      await api.removeClassTeacher(selectedClassForTeachers.id, teacherId);
-      showAppNotification.success('Teacher Removed', 'Class teacher unassigned.');
-      const updatedClasses = await api.getClasses();
-      setClasses(updatedClasses.classes || []);
-      const ref = (updatedClasses.classes || []).find((c: any) => c.id === selectedClassForTeachers.id);
-      if (ref) setSelectedClassForTeachers(ref);
-      onClassChanged?.();
-    } catch (err: any) {
-      showAppNotification.error('Error', err.message || 'Failed to remove class teacher.');
-    } finally {
-      setTeacherAssignLoading(false);
+  const navigateToStaffDirectory = () => {
+    if (onNavigateToStaff) {
+      onNavigateToStaff();
+    } else {
+      window.location.hash = '/staff';
     }
   };
 
@@ -311,121 +276,153 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
       {/* 1. Summary Metrics Cards */}
       <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="md">
         <Paper p="md" radius="md" withBorder bg="white">
-          <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+          <Text size="xs" c="dimmed" fw={700} tt="uppercase" style={{ letterSpacing: '0.04em' }}>
             Total Classes
           </Text>
-          <Text size="xl" fw={700} c="refinedBlue.8" mt={4}>
+          <Text size="xl" fw={800} c="refinedBlue.7" mt={4} style={{ fontVariantNumeric: 'tabular-nums' }}>
             {metrics.total}
           </Text>
         </Paper>
 
         <Paper p="md" radius="md" withBorder bg="white">
-          <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+          <Text size="xs" c="dimmed" fw={700} tt="uppercase" style={{ letterSpacing: '0.04em' }}>
             Section Assigned
           </Text>
-          <Text size="xl" fw={700} c="statusGreen.7" mt={4}>
+          <Text size="xl" fw={800} c="statusGreen.7" mt={4} style={{ fontVariantNumeric: 'tabular-nums' }}>
             {metrics.withSection}
           </Text>
         </Paper>
 
         <Paper p="md" radius="md" withBorder bg="white">
-          <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+          <Text size="xs" c="dimmed" fw={700} tt="uppercase" style={{ letterSpacing: '0.04em' }}>
             Unassigned Classes
           </Text>
-          <Text size="xl" fw={700} c={metrics.unassigned > 0 ? 'statusAmber.7' : 'slate.6'} mt={4}>
+          <Text
+            size="xl"
+            fw={800}
+            c={metrics.unassigned > 0 ? 'statusAmber.7' : 'slate.6'}
+            mt={4}
+            style={{ fontVariantNumeric: 'tabular-nums' }}
+          >
             {metrics.unassigned}
           </Text>
         </Paper>
 
         <Paper p="md" radius="md" withBorder bg="white">
-          <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+          <Text size="xs" c="dimmed" fw={700} tt="uppercase" style={{ letterSpacing: '0.04em' }}>
             Total Enrollment
           </Text>
-          <Text size="xl" fw={700} c="slate.8" mt={4}>
-            {metrics.totalStudents} <Text component="span" size="xs" fw={400} c="dimmed">pupils</Text>
+          <Text size="xl" fw={800} c="slate.9" mt={4} style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {metrics.totalStudents}{' '}
+            <Text component="span" size="xs" fw={500} c="dimmed">
+              pupils
+            </Text>
           </Text>
         </Paper>
       </SimpleGrid>
 
       {/* 2. Main Directory Card */}
-      <Card radius="md" withBorder p={0} bg="white">
-        <Box p="md" style={{ borderBottom: '1px solid var(--mantine-color-slate-2, #e2e8f0)' }}>
-          <Group justify="space-between" wrap="wrap" gap="md">
-            <SectionHeader
-              title="Class Directory & Grade Assignments"
-              description="Principal management of classroom divisions, section linkages, and homeroom teachers."
-              badge={<Badge size="sm" variant="light" color="refinedBlue">{filteredClasses.length} Classes</Badge>}
-            />
+      <Card radius="md" withBorder p={0} bg="white" className="cm-directory-card">
+        <div className="cm-header-block">
+          <div className="cm-header-top">
+            <div className="cm-header-titles">
+              <h2 className="cm-title">Class Directory &amp; Grade Assignments</h2>
+              <p className="cm-subtitle">
+                Principal management of classroom divisions, section linkages, and homeroom teachers.
+              </p>
+            </div>
 
             <Button
+              size="sm"
               color="refinedBlue"
-              leftSection={<Plus size={16} />}
+              leftSection={<Plus size={15} />}
               onClick={() => setShowCreateModal(true)}
+              className="cm-add-btn"
             >
               Add New Class
             </Button>
-          </Group>
+          </div>
 
-          {/* Filters Row */}
-          <Group mt="md" gap="sm" wrap="wrap">
-            <TextInput
-              placeholder="Search class or room..."
-              leftSection={<Search size={14} />}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{ flex: 1, minWidth: 200 }}
-              size="sm"
-            />
+          {/* Filters Toolbar */}
+          <div className="cm-toolbar">
+            <div className="cm-search-wrap">
+              <TextInput
+                placeholder="Search class, section, or teacher..."
+                leftSection={<Search size={14} />}
+                rightSection={
+                  searchQuery ? (
+                    <ActionIcon
+                      size="xs"
+                      variant="subtle"
+                      color="slate"
+                      aria-label="Clear search"
+                      onClick={() => setSearchQuery('')}
+                    >
+                      <X size={13} />
+                    </ActionIcon>
+                  ) : null
+                }
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                size="sm"
+              />
+            </div>
 
-            <Select
-              placeholder="All Grades (6–13)"
-              data={[
-                { value: '', label: 'All Grades' },
-                ...[6, 7, 8, 9, 10, 11, 12, 13].map((g) => ({
+            <div className="cm-filter-group">
+              <Select
+                placeholder="All Grades"
+                aria-label="Filter by grade"
+                data={[6, 7, 8, 9, 10, 11, 12, 13].map((g) => ({
                   value: String(g),
                   label: `Grade ${g}`
-                }))
-              ]}
-              value={selectedGrade || ''}
-              onChange={(val) => setSelectedGrade(val || null)}
-              clearable
-              size="sm"
-              style={{ width: 160 }}
-            />
-
-            <Select
-              placeholder="All Sections"
-              data={[
-                { value: '', label: 'All Sections' },
-                { value: 'unassigned', label: 'Unassigned Only' },
-                ...sections.map((s) => ({
-                  value: String(s.id),
-                  label: s.name
-                }))
-              ]}
-              value={selectedSection || ''}
-              onChange={(val) => setSelectedSection(val || null)}
-              clearable
-              size="sm"
-              style={{ width: 220 }}
-            />
-
-            {(searchQuery || selectedGrade || selectedSection) && (
-              <Button
-                variant="subtle"
-                color="slate"
+                }))}
+                value={selectedGrade}
+                onChange={(val) => setSelectedGrade(val)}
+                clearable
                 size="sm"
-                onClick={() => {
-                  setSearchQuery('');
-                  setSelectedGrade(null);
-                  setSelectedSection(null);
-                }}
-              >
-                Clear Filters
-              </Button>
+                className="cm-filter-grade"
+              />
+
+              <Select
+                placeholder="All Sections"
+                aria-label="Filter by section"
+                data={[
+                  { value: 'unassigned', label: 'Unassigned Only' },
+                  ...sections.map((s) => ({
+                    value: String(s.id),
+                    label: s.name
+                  }))
+                ]}
+                value={selectedSection}
+                onChange={(val) => setSelectedSection(val)}
+                clearable
+                size="sm"
+                className="cm-filter-section"
+              />
+            </div>
+
+            {isFiltered && (
+              <Group gap="xs" align="center" wrap="nowrap">
+                <Text size="xs" c="dimmed" fw={500} style={{ whiteSpace: 'nowrap' }}>
+                  {filteredClasses.length} of {classes.length}
+                </Text>
+                <Button
+                  variant="subtle"
+                  color="slate"
+                  size="xs"
+                  leftSection={<X size={13} />}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedGrade(null);
+                    setSelectedSection(null);
+                  }}
+                >
+                  Reset
+                </Button>
+              </Group>
             )}
-          </Group>
-        </Box>
+          </div>
+        </div>
 
         {/* 3. Table */}
         {filteredClasses.length === 0 ? (
@@ -438,68 +435,73 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
             />
           </Box>
         ) : (
-          <Table.ScrollContainer minWidth={700}>
-            <Table verticalSpacing="sm" horizontalSpacing="md" highlightOnHover>
-              <Table.Thead bg="slate.0">
+          <Table.ScrollContainer minWidth={720}>
+            <Table className="cm-table" verticalSpacing="xs" horizontalSpacing="md" highlightOnHover>
+              <Table.Thead>
                 <Table.Tr>
-                  <Table.Th style={{ width: 140 }}>Class Name</Table.Th>
-                  <Table.Th style={{ width: 90 }}>Grade</Table.Th>
-                  <Table.Th>Assigned Section</Table.Th>
-                  <Table.Th style={{ width: 110 }}>Students</Table.Th>
+                  <Table.Th style={{ width: 105 }}>Class Name</Table.Th>
+                  <Table.Th style={{ width: 105 }}>Grade</Table.Th>
+                  <Table.Th style={{ width: 190 }}>Assigned Section</Table.Th>
+                  <Table.Th style={{ width: 115 }}>Students</Table.Th>
                   <Table.Th>Class Teacher(s)</Table.Th>
-                  <Table.Th style={{ textAlign: 'right', width: 160 }}>Actions</Table.Th>
+                  <Table.Th style={{ textAlign: 'right', width: 120 }}>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {filteredClasses.map((cls) => {
-                  const hasStudents = Boolean(cls.student_count && cls.student_count > 0);
+                  const studentCount = cls.student_count || 0;
+                  const hasStudents = studentCount > 0;
                   const teachersList = cls.class_teachers || [];
 
                   return (
                     <Table.Tr key={cls.id}>
-                      <Table.Td>
-                        <Text fw={600} size="sm" c="slate.9">
+                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                        <Text fw={700} size="sm" c="slate.9">
                           {cls.name}
                         </Text>
                       </Table.Td>
 
-                      <Table.Td>
-                        <Badge size="sm" variant="outline" color="slate">
-                          Grade {cls.grade}
-                        </Badge>
+                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                        <span className="cm-badge cm-badge--grade">Grade {cls.grade}</span>
                       </Table.Td>
 
-                      <Table.Td>
+                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
                         {cls.section_id ? (
-                          <Badge size="sm" variant="light" color="statusGreen">
-                            {cls.section_name}
-                          </Badge>
+                          <span className="cm-badge cm-badge--section">{cls.section_name}</span>
                         ) : (
-                          <Badge size="sm" variant="dot" color="statusAmber">
-                            Unassigned
-                          </Badge>
+                          <span className="cm-badge cm-badge--unassigned">Unassigned</span>
                         )}
                       </Table.Td>
 
-                      <Table.Td>
-                        <Badge
-                          size="sm"
-                          variant="light"
-                          color={hasStudents ? 'refinedBlue' : 'slate'}
+                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                        <span
+                          className={`cm-badge ${
+                            hasStudents ? 'cm-badge--students-active' : 'cm-badge--students-empty'
+                          }`}
                         >
-                          {cls.student_count || 0} pupils
-                        </Badge>
+                          {studentCount} {studentCount === 1 ? 'pupil' : 'pupils'}
+                        </span>
                       </Table.Td>
 
                       <Table.Td>
                         {teachersList.length > 0 ? (
-                          <Group gap={4} wrap="wrap">
-                            {teachersList.map((t) => (
-                              <Badge key={t.id} size="xs" variant="outline" color="refinedBlue">
-                                {t.full_name}
-                              </Badge>
-                            ))}
-                          </Group>
+                          <div className="cm-teacher-list">
+                            {teachersList.map((t) => {
+                              const displayName = cleanTeacherLabel(t.full_name) || t.full_name;
+                              return (
+                                <Tooltip
+                                  key={t.id}
+                                  label={`${displayName}${t.email ? ` · ${t.email}` : ''}`}
+                                  withArrow
+                                  position="top"
+                                >
+                                  <span className="cm-teacher-chip">
+                                    <span className="cm-teacher-chip-text">{displayName}</span>
+                                  </span>
+                                </Tooltip>
+                              );
+                            })}
+                          </div>
                         ) : (
                           <Text size="xs" c="dimmed" fs="italic">
                             No teacher assigned
@@ -507,51 +509,58 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
                         )}
                       </Table.Td>
 
-                      <Table.Td style={{ textAlign: 'right' }}>
-                        <Group gap={6} justify="flex-end">
-                          <Tooltip label="Edit class details & section">
+                      <Table.Td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div className="cm-actions-group">
+                          <Tooltip label="Edit class details & section" withArrow position="top">
                             <ActionIcon
                               variant="subtle"
                               color="refinedBlue"
-                              size="sm"
+                              size="md"
+                              className="cm-action-btn cm-action-btn--edit"
+                              aria-label={`Edit ${cls.name}`}
                               onClick={() => openEditModal(cls)}
                             >
                               <Edit2 size={15} />
                             </ActionIcon>
                           </Tooltip>
 
-                          <Tooltip label="Manage class teachers">
+                          <Tooltip label="Edit assigned teacher in Staff Directory" withArrow position="top">
                             <ActionIcon
                               variant="subtle"
                               color="slate"
-                              size="sm"
-                              onClick={() => {
-                                setSelectedClassForTeachers(cls);
-                                setShowTeachersModal(true);
-                              }}
+                              size="md"
+                              className="cm-action-btn cm-action-btn--teachers"
+                              aria-label={`View or edit teacher assignment for ${cls.name} in Staff Directory`}
+                              onClick={navigateToStaffDirectory}
                             >
-                              <UserCheck size={15} />
+                              <Users size={15} />
                             </ActionIcon>
                           </Tooltip>
 
                           <Tooltip
                             label={
                               hasStudents
-                                ? `Cannot delete: Class has ${cls.student_count} enrolled student(s)`
+                                ? `Cannot delete: ${studentCount} enrolled student${studentCount === 1 ? '' : 's'}`
                                 : 'Delete empty class'
                             }
+                            withArrow
+                            position="top"
                           >
-                            <ActionIcon
-                              variant="subtle"
-                              color="red"
-                              size="sm"
-                              disabled={hasStudents}
-                              onClick={() => setDeletingClass(cls)}
-                            >
-                              <Trash2 size={15} />
-                            </ActionIcon>
+                            <span style={{ display: 'inline-flex' }}>
+                              <ActionIcon
+                                variant="subtle"
+                                color="red"
+                                size="md"
+                                className="cm-action-btn cm-action-btn--delete"
+                                aria-label={`Delete ${cls.name}`}
+                                disabled={hasStudents}
+                                onClick={() => setDeletingClass(cls)}
+                              >
+                                <Trash2 size={15} />
+                              </ActionIcon>
+                            </span>
                           </Tooltip>
-                        </Group>
+                        </div>
                       </Table.Td>
                     </Table.Tr>
                   );
@@ -611,20 +620,11 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
               clearable
             />
 
-            <Select
-              label="Primary Class Teacher"
-              placeholder="Select assigned teacher (optional)"
-              data={[
-                { value: '', label: 'None (Assign later)' },
-                ...teachers.map((t) => ({
-                  value: String(t.id),
-                  label: `${t.full_name} (${t.email})`
-                }))
-              ]}
-              key={createClassForm.key('class_teacher_id')}
-              {...createClassForm.getInputProps('class_teacher_id')}
-              clearable
-            />
+            <Alert color="blue" variant="light" icon={<Users size={15} />}>
+              <Text size="xs">
+                Teacher assignments are managed centrally from the <strong>Staff Directory</strong> and reflected here automatically.
+              </Text>
+            </Alert>
 
             <Group justify="flex-end" mt="md">
               <Button variant="default" onClick={() => setShowCreateModal(false)}>
@@ -687,20 +687,24 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
               clearable
             />
 
-            <Select
-              label="Primary Class Teacher"
-              placeholder="Select assigned teacher"
-              data={[
-                { value: '', label: 'None (Unassigned)' },
-                ...teachers.map((t) => ({
-                  value: String(t.id),
-                  label: `${t.full_name} (${t.email})`
-                }))
-              ]}
-              key={editClassForm.key('class_teacher_id')}
-              {...editClassForm.getInputProps('class_teacher_id')}
-              clearable
-            />
+            <Alert color="blue" variant="light" icon={<Users size={15} />}>
+              <Group justify="space-between" align="center" wrap="nowrap">
+                <Text size="xs">
+                  Class teachers are managed in Staff Directory.
+                </Text>
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  rightSection={<ExternalLink size={12} />}
+                  onClick={() => {
+                    setShowEditModal(false);
+                    navigateToStaffDirectory();
+                  }}
+                >
+                  Open Staff Directory
+                </Button>
+              </Group>
+            </Alert>
 
             {editingClass?.student_count && editingClass.student_count > 0 ? (
               <Alert color="blue" variant="light" icon={<AlertCircle size={16} />}>
@@ -720,108 +724,7 @@ export const ClassManagement: React.FC<ClassManagementProps> = ({ onClassChanged
         </form>
       </Modal>
 
-      {/* 6. Manage Class Teachers Modal */}
-      <Modal
-        opened={showTeachersModal}
-        onClose={() => setShowTeachersModal(false)}
-        title={
-          <Group gap="xs">
-            <UserCheck size={18} />
-            <Text fw={600}>Class Teachers: {selectedClassForTeachers?.name}</Text>
-          </Group>
-        }
-        centered
-        size="md"
-      >
-        <Stack gap="md">
-          <Text size="sm" c="dimmed">
-            A class may have multiple assigned class teachers for co-homeroom and attendance duties.
-          </Text>
-
-          {/* Currently Assigned Teachers List */}
-          <Stack gap="xs">
-            <Text size="xs" fw={600} tt="uppercase" c="dimmed">
-              Assigned Teachers ({(selectedClassForTeachers?.class_teachers || []).length})
-            </Text>
-
-            {(selectedClassForTeachers?.class_teachers || []).length === 0 ? (
-              <Paper p="sm" withBorder bg="slate.0" radius="sm">
-                <Text size="xs" c="dimmed" fs="italic">
-                  No class teachers currently assigned.
-                </Text>
-              </Paper>
-            ) : (
-              (selectedClassForTeachers?.class_teachers || []).map((t) => (
-                <Paper key={t.id} p="xs" withBorder radius="sm">
-                  <Group justify="space-between" align="center">
-                    <Stack gap={1}>
-                      <Text size="sm" fw={600}>
-                        {t.full_name}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {t.email}
-                      </Text>
-                    </Stack>
-
-                    <Button
-                      size="xs"
-                      color="red"
-                      variant="subtle"
-                      leftSection={<X size={12} />}
-                      loading={teacherAssignLoading}
-                      onClick={() => handleRemoveClassTeacher(t.id)}
-                    >
-                      Remove
-                    </Button>
-                  </Group>
-                </Paper>
-              ))
-            )}
-          </Stack>
-
-          {/* Add New Teacher Form */}
-          <Stack gap="xs" pt="xs" style={{ borderTop: '1px solid var(--mantine-color-slate-2, #e2e8f0)' }}>
-            <Text size="xs" fw={600} tt="uppercase" c="dimmed">
-              Assign Another Teacher
-            </Text>
-            <Group align="flex-end" gap="xs">
-              <Select
-                placeholder="Select faculty member..."
-                data={teachers
-                  .filter(
-                    (t) => !(selectedClassForTeachers?.class_teachers || []).some((ct) => ct.id === t.id)
-                  )
-                  .map((t) => ({
-                    value: String(t.id),
-                    label: `${t.full_name} (${t.role.replace('_', ' ')})`
-                  }))}
-                value={newTeacherId}
-                onChange={(val) => setNewTeacherId(val || '')}
-                style={{ flex: 1 }}
-                size="sm"
-              />
-              <Button
-                size="sm"
-                color="refinedBlue"
-                leftSection={<Plus size={14} />}
-                disabled={!newTeacherId}
-                loading={teacherAssignLoading}
-                onClick={handleAddClassTeacher}
-              >
-                Assign
-              </Button>
-            </Group>
-          </Stack>
-
-          <Group justify="flex-end" mt="sm">
-            <Button variant="default" size="sm" onClick={() => setShowTeachersModal(false)}>
-              Close
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
-
-      {/* 7. Safe Delete Confirmation Modal */}
+      {/* 6. Safe Delete Confirmation Modal */}
       {deletingClass && (
         <ConfirmModal
           opened={Boolean(deletingClass)}

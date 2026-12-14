@@ -9,27 +9,29 @@ import {
   Coffee,
   Building2,
   Smartphone,
-  School,
   Moon,
   RotateCcw,
-  Clock
+  Clock,
+  CalendarDays
 } from 'lucide-react';
 import {
   Paper,
   Badge,
   Button,
   Group,
-  Stack,
   Text,
   Title,
-  SimpleGrid,
-  Box,
   Alert,
   Tooltip
 } from '@mantine/core';
 import { api } from '../api/client';
 import { useToast } from '../ui/useToast';
 import { LoadingState, EmptyState } from '../ui/mantine';
+import {
+  getColomboSecondsOfDay,
+  formatCountdown,
+  getNextPeriodCountdown
+} from '../utils/dateUtils';
 import './classroomStatusMonitoring.css';
 
 interface Props {
@@ -53,6 +55,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
   const [selectedPeriod, setSelectedPeriod] = useState<number | null>(null);
   const [isLiveConnected, setIsLiveConnected] = useState(true);
   const [lastSyncTime, setLastSyncTime] = useState<string>('');
+  const [nowColomboSec, setNowColomboSec] = useState<number>(() => getColomboSecondsOfDay());
 
   const pollIntervalRef = useRef<any>(null);
 
@@ -84,7 +87,10 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
 
   // Initial load and period change fetch
   useEffect(() => {
-    fetchOverview(true);
+    const timer = setTimeout(() => {
+      void fetchOverview(true);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchOverview]);
 
   // Automatic Polling (every 5 seconds, pauses when tab is hidden)
@@ -112,23 +118,33 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
     };
   }, [fetchOverview]);
 
+  // 1-second live clock tick for next-period countdown
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowColomboSec(getColomboSecondsOfDay());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const context = data?.context;
   const summary = data?.summary || { total: 0, teaching: 0, notTeaching: 0, otherActivity: 0, pending: 0 };
-  const sections = data?.sections || [];
   const unassignedClasses = data?.unassignedClasses || [];
 
   // Organize sections into a cohesive Bento Grid layout:
   // A/L Stream sections (Arts, Commerce, Science, Technology) first,
   // followed by Secondary Sections (Secondary 1, 2, 3)
   const sortedSections = useMemo(() => {
-    return [...sections].sort((a: any, b: any) => {
+    const rawSections = data?.sections || [];
+    return [...rawSections].sort((a: any, b: any) => {
       const aIsSec = /secondary/i.test(a.name) || (a.gradeRange && a.gradeRange.includes('6'));
       const bIsSec = /secondary/i.test(b.name) || (b.gradeRange && b.gradeRange.includes('6'));
       if (aIsSec && !bIsSec) return 1;
       if (!aIsSec && bIsSec) return -1;
       return a.name.localeCompare(b.name);
     });
-  }, [sections]);
+  }, [data?.sections]);
+
+  const sections = sortedSections;
 
   const getBentoSpanClass = (classCount: number, sectionName: string) => {
     if (classCount >= 10 || /secondary/i.test(sectionName)) {
@@ -137,7 +153,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
     return 'csm-bento-span-6';
   };
 
-  const isSchoolEnded = context?.state === 'after_school' || context?.state === 'weekend';
+  const isSchoolEnded = context?.state === 'after_school' || context?.state === 'weekend' || context?.state === 'holiday';
   const livePeriodNumber = context?.livePeriodNumber ?? context?.autoSelectedPeriod ?? (context?.isBreak ? null : context?.periodNumber) ?? null;
   const isReviewingNonLivePeriod = selectedPeriod !== null && (livePeriodNumber === null || selectedPeriod !== livePeriodNumber);
   const isViewingLive = !isReviewingNonLivePeriod;
@@ -156,6 +172,11 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
       periodType: 'teaching'
     }));
   }, [context?.availablePeriods]);
+
+  const nextPeriodCountdown = useMemo(
+    () => getNextPeriodCountdown(context, nowColomboSec),
+    [context, nowColomboSec]
+  );
 
 
 
@@ -223,12 +244,44 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
             <Text size="sm">
               The official 9-period timetable has not been configured yet. Classroom statuses will default to unconfirmed until period times are set in School Settings.
             </Text>
-            {user?.role === 'admin' && onNavigate && (
+            {(user?.role === 'admin' || user?.role === 'super_admin') && onNavigate && (
               <Button size="xs" color="yellow" variant="filled" onClick={() => onNavigate('settings')}>
                 Go to School Settings
               </Button>
             )}
           </Group>
+        </Alert>
+      )}
+
+      {context?.calendarOverride && (
+        <Alert
+          icon={<CalendarDays size={20} />}
+          title={
+            context.calendarOverride.dayType === 'holiday'
+              ? `Holiday: ${context.calendarOverride.title}`
+              : context.calendarOverride.dayType === 'exam_day'
+                ? `Exam Day: ${context.calendarOverride.title}`
+                : context.calendarOverride.dayType === 'special_school_day'
+                  ? `Special School Day: ${context.calendarOverride.title}`
+                  : `Calendar Override: ${context.calendarOverride.title}`
+          }
+          color={
+            context.calendarOverride.dayType === 'holiday'
+              ? 'red'
+              : context.calendarOverride.dayType === 'exam_day'
+                ? 'indigo'
+                : context.calendarOverride.dayType === 'special_school_day'
+                  ? 'teal'
+                  : 'orange'
+          }
+          radius="md"
+        >
+          <Text size="sm">
+            {context.calendarOverride.isSchoolDay
+              ? `School is open today under a calendar override.${context.calendarOverride.timetableDayOverride ? ` Following the ${context.calendarOverride.timetableDayOverride.charAt(0).toUpperCase() + context.calendarOverride.timetableDayOverride.slice(1)} bell timetable.` : ''}`
+              : 'School is marked closed today in the Yearly School Calendar.'}
+            {context.calendarOverride.description ? ` ${context.calendarOverride.description}` : ''}
+          </Text>
         </Alert>
       )}
 
@@ -271,7 +324,14 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                   {isSchoolEnded ? (
                     <>
                       <Moon size={14} aria-hidden="true" />
-                      <span>Live &middot; School Ended</span>
+                      <span>
+                        Live &middot;{' '}
+                        {context?.state === 'holiday'
+                          ? context?.calendarOverride?.title || 'Holiday'
+                          : context?.state === 'weekend'
+                            ? 'Weekend'
+                            : 'School Ended'}
+                      </span>
                     </>
                   ) : context?.isBreak ? (
                     <>
@@ -336,6 +396,20 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
               })}
             </nav>
           </div>
+
+          {nextPeriodCountdown && (
+            <div
+              className={`csm-next-countdown ${nextPeriodCountdown.isUrgent ? 'urgent' : ''}`}
+              title={`Time remaining until ${nextPeriodCountdown.label.replace(/^Next:\s*/, '')}`}
+              aria-live="off"
+            >
+              <Clock size={14} aria-hidden="true" />
+              <span className="csm-countdown-label">{nextPeriodCountdown.label}</span>
+              <span className="csm-countdown-timer">
+                {formatCountdown(nextPeriodCountdown.remainingSeconds)}
+              </span>
+            </div>
+          )}
         </div>
       </Paper>
 
@@ -472,6 +546,15 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
             const sectionTeaching = section.classes.filter((c: any) => c.status === 'teaching').length;
             const spanClass = getBentoSpanClass(sectionTotal, section.name);
 
+            const recordedEntries = section.classes.filter((c: any) => c.recordedBy && c.recordedAt);
+            const latestRecord = recordedEntries.reduce((latest: any, curr: any) => {
+              if (!latest) return curr;
+              return new Date(curr.recordedAt).getTime() > new Date(latest.recordedAt).getTime() ? curr : latest;
+            }, null as any);
+            const recorderNames = Array.from(
+              new Set(recordedEntries.map((c: any) => cleanTeacherName(c.recordedBy)))
+            );
+
             return (
               <Paper
                 key={section.id}
@@ -513,19 +596,10 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                         key={cls.id}
                         className={`csm-class-box ${effectiveStatus}`}
                         aria-label={`${cls.name}, status: ${effectiveStatus.replace('_', ' ')}`}
+                        title={`${cls.name} — ${effectiveStatus.replace('_', ' ')}`}
                       >
                         <div className="csm-box-top">
                           <div className="csm-box-classname">{cls.name}</div>
-                          {effectiveStatus !== 'pending' && effectiveStatus !== 'school_ended' && (
-                            <span className="csm-status-pill">
-                              {effectiveStatus === 'teaching' && <CheckCircle2 size={12} aria-hidden="true" />}
-                              {effectiveStatus === 'not_teaching' && <XCircle size={12} aria-hidden="true" />}
-                              {effectiveStatus === 'other_activity' && <AlertTriangle size={12} aria-hidden="true" />}
-                              {effectiveStatus === 'teaching' && 'Teaching'}
-                              {effectiveStatus === 'not_teaching' && 'Not Teaching'}
-                              {effectiveStatus === 'other_activity' && 'Other Activity'}
-                            </span>
-                          )}
                         </div>
 
                         {cls.activityNote && (
@@ -535,23 +609,29 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                             </div>
                           </div>
                         )}
-
-                        {cls.recordedBy && (
-                          <div className="csm-box-footer">
-                            <span>By {cleanTeacherName(cls.recordedBy)} &middot; {new Date(cls.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                          </div>
-                        )}
                       </article>
                     );
                   })}
                 </div>
+
+                {latestRecord && (
+                  <div className="csm-section-footer">
+                    <span>
+                      By {recorderNames.join(', ')} &middot;{' '}
+                      {new Date(latestRecord.recordedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}
+                    </span>
+                  </div>
+                )}
               </Paper>
             );
           })
         )}
 
         {/* 7. Unassigned Classes Alert Container (Principal Only) */}
-        {user?.role === 'admin' && unassignedClasses.length > 0 && (
+        {(user?.role === 'admin' || user?.role === 'super_admin') && unassignedClasses.length > 0 && (
           <Paper radius="lg" withBorder shadow="xs" className="csm-section-card csm-bento-span-12 csm-unassigned-section" aria-labelledby="unassigned-title">
             <div className="csm-section-header csm-unassigned-header">
               <div className="csm-section-title-group">
@@ -573,19 +653,14 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                     : cls.status;
 
                 return (
-                  <article key={cls.id} className={`csm-class-box ${effectiveStatus}`}>
+                  <article
+                    key={cls.id}
+                    className={`csm-class-box ${effectiveStatus}`}
+                    aria-label={`${cls.name}, status: ${effectiveStatus.replace('_', ' ')}`}
+                    title={`${cls.name} — ${effectiveStatus.replace('_', ' ')}`}
+                  >
                     <div className="csm-box-top">
                       <div className="csm-box-classname">{cls.name}</div>
-                      {effectiveStatus !== 'pending' && effectiveStatus !== 'school_ended' && (
-                        <span className="csm-status-pill">
-                          {effectiveStatus === 'teaching' && <CheckCircle2 size={12} aria-hidden="true" />}
-                          {effectiveStatus === 'not_teaching' && <XCircle size={12} aria-hidden="true" />}
-                          {effectiveStatus === 'other_activity' && <AlertTriangle size={12} aria-hidden="true" />}
-                          {effectiveStatus === 'teaching' && 'Teaching'}
-                          {effectiveStatus === 'not_teaching' && 'Not Teaching'}
-                          {effectiveStatus === 'other_activity' && 'Other Activity'}
-                        </span>
-                      )}
                     </div>
                     <div className="csm-box-footer">
                       <span className="text-amber-800 font-medium">Missing Section Assignment</span>

@@ -10,6 +10,16 @@ import {
   resetTimetableSchedule,
   DailyPeriodScheduleItem
 } from '../services/schoolSettingsService.js';
+import {
+  listCalendarOverrides,
+  getCalendarOverrideByDate,
+  upsertCalendarOverride,
+  updateCalendarOverrideById,
+  deleteCalendarOverride,
+  CalendarServiceError
+} from '../services/schoolCalendarService.js';
+import { resolveActivePeriodContext } from '../services/timetableService.js';
+import { isValidCivilDate } from '../utils/dateUtils.js';
 
 const router = Router();
 
@@ -36,7 +46,7 @@ router.get('/school-profile', requireAuth, (req, res) => {
  * Update official school profile and institutional metadata.
  * Strictly restricted to Administrator (Principal).
  */
-router.put('/school-profile', requireAuth, requireRole(['admin']), (req, res) => {
+router.put('/school-profile', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   try {
     const updated = updateSchoolProfile(req.body, req.user!.id);
 
@@ -93,7 +103,7 @@ router.get('/timetable-schedules', requireAuth, (req, res) => {
  * Atomically update the period timetable schedule for a specific day.
  * Strictly restricted to Administrator (Principal).
  */
-router.put('/timetable-schedules/:day', requireAuth, requireRole(['admin']), (req, res) => {
+router.put('/timetable-schedules/:day', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   try {
     const day = String(req.params.day);
     const { periods } = req.body;
@@ -126,7 +136,7 @@ router.put('/timetable-schedules/:day', requireAuth, requireRole(['admin']), (re
  * Copy a source day's period schedule to one or more target days.
  * Strictly restricted to Administrator (Principal).
  */
-router.post('/timetable-schedules/copy', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/timetable-schedules/copy', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   try {
     const { sourceDay, targetDays } = req.body;
     if (!sourceDay || !Array.isArray(targetDays) || targetDays.length === 0) {
@@ -157,7 +167,7 @@ router.post('/timetable-schedules/copy', requireAuth, requireRole(['admin']), (r
  * Reset timetable schedules for a specific day or all weekdays to the pilot default.
  * Strictly restricted to Administrator (Principal).
  */
-router.post('/timetable-schedules/reset-default', requireAuth, requireRole(['admin']), (req, res) => {
+router.post('/timetable-schedules/reset-default', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
   try {
     const { day } = req.body;
     const result = resetTimetableSchedule(day ? String(day) : undefined, req.user!.id);
@@ -175,6 +185,149 @@ router.post('/timetable-schedules/reset-default', requireAuth, requireRole(['adm
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to reset timetable schedule.' });
+  }
+});
+
+// ============================================================================
+// 3. Yearly School Calendar & Day Format Overrides Endpoints
+// ============================================================================
+
+router.get('/calendar', requireAuth, (req, res) => {
+  try {
+    const { year, month, dayType, isSchoolDay, search } = req.query;
+    const result = listCalendarOverrides({
+      year: year ? Number(year) : undefined,
+      month: month ? Number(month) : undefined,
+      dayType: dayType ? String(dayType) : undefined,
+      isSchoolDay: isSchoolDay !== undefined ? String(isSchoolDay) : undefined,
+      search: search ? String(search) : undefined
+    });
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof CalendarServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(400).json({ error: err.message || 'Failed to retrieve school calendar overrides.' });
+  }
+});
+
+router.get('/calendar/date/:date', requireAuth, (req, res) => {
+  const dateStr = String(req.params.date || '');
+  if (!isValidCivilDate(dateStr)) {
+    res.status(400).json({ error: `Invalid date '${dateStr}'. Expected YYYY-MM-DD.` });
+    return;
+  }
+  try {
+    const override = getCalendarOverrideByDate(dateStr);
+    const context = resolveActivePeriodContext(dateStr);
+    res.json({ date: dateStr, override, context });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to resolve calendar date.' });
+  }
+});
+
+router.post('/calendar', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
+  try {
+    const result = upsertCalendarOverride(req.body, req.user!.id);
+
+    logAudit(
+      req.user!.id,
+      req.user!.username,
+      'CALENDAR_OVERRIDE_UPSERT',
+      'school_calendar_overrides',
+      result.saved[0]?.id ?? null,
+      {
+        datesCount: result.count,
+        firstDate: result.saved[0]?.calendar_date,
+        lastDate: result.saved[result.saved.length - 1]?.calendar_date,
+        dayType: result.saved[0]?.day_type,
+        title: result.saved[0]?.title
+      },
+      req.ip
+    );
+
+    res.status(201).json({
+      success: true,
+      ...result,
+      message:
+        result.count > 1
+          ? `Saved ${result.count} calendar overrides.`
+          : `Saved calendar override for ${result.saved[0]?.calendar_date}.`
+    });
+  } catch (err: any) {
+    if (err instanceof CalendarServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(400).json({ error: err.message || 'Failed to save calendar override.' });
+  }
+});
+
+router.put('/calendar/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const updated = updateCalendarOverrideById(id, req.body, req.user!.id);
+
+    logAudit(
+      req.user!.id,
+      req.user!.username,
+      'CALENDAR_OVERRIDE_UPDATE',
+      'school_calendar_overrides',
+      id,
+      {
+        calendar_date: updated.calendar_date,
+        day_type: updated.day_type,
+        title: updated.title,
+        is_school_day: updated.is_school_day,
+        timetable_day_override: updated.timetable_day_override
+      },
+      req.ip
+    );
+
+    res.json({
+      success: true,
+      override: updated,
+      message: `Updated calendar override for ${updated.calendar_date}.`
+    });
+  } catch (err: any) {
+    if (err instanceof CalendarServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(400).json({ error: err.message || 'Failed to update calendar override.' });
+  }
+});
+
+router.delete('/calendar/:id', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const removed = deleteCalendarOverride(id);
+
+    logAudit(
+      req.user!.id,
+      req.user!.username,
+      'CALENDAR_OVERRIDE_DELETE',
+      'school_calendar_overrides',
+      id,
+      {
+        calendar_date: removed.calendar_date,
+        day_type: removed.day_type,
+        title: removed.title
+      },
+      req.ip
+    );
+
+    res.json({
+      success: true,
+      message: `Removed calendar override for ${removed.calendar_date}. Reverted to regular weekly format.`
+    });
+  } catch (err: any) {
+    if (err instanceof CalendarServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(400).json({ error: err.message || 'Failed to delete calendar override.' });
   }
 });
 

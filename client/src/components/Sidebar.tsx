@@ -11,12 +11,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Activity,
-  School,
   Settings,
-  User
+  UserCircle
 } from 'lucide-react';
 import { Tooltip } from '@mantine/core';
-import { isUserSectionHead, isUserClassTeacher } from '../utils/authUtils';
+import { isUserClassTeacher, isUserAdmin, getRoleDisplayLabel } from '../utils/authUtils';
 import './sidebar.css';
 
 interface SidebarProps {
@@ -42,9 +41,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed = false,
   onToggleCollapse
 }) => {
-  const isAdmin = user?.role === 'admin';
+  const isAdmin = isUserAdmin(user);
   const isClassTeacher = isUserClassTeacher(user);
-  const isSectionHead = isUserSectionHead(user);
 
   // Handle Escape key to close mobile drawer
   useEffect(() => {
@@ -71,11 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const userInitial = cleanFullName.charAt(0)?.toUpperCase() || 'U';
   const roleDisplay = user?.role === 'admin'
     ? 'Principal'
-    : isSectionHead
-    ? 'Section Head'
-    : isClassTeacher
-    ? 'Class Teacher'
-    : user?.role ? user.role.replace('_', ' ') : 'Faculty';
+    : getRoleDisplayLabel(user?.role);
 
   return (
     <>
@@ -222,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {isAdmin && (
             <button
               type="button"
-              className={navClass('staff') || navClass('teachers')}
+              className={`nav-item ${currentTab === 'staff' || currentTab === 'teachers' ? 'active' : ''}`}
               onClick={() => handleNav('staff')}
               aria-current={currentTab === 'staff' || currentTab === 'teachers' ? 'page' : undefined}
               data-tooltip="Staff Directory"
@@ -275,6 +269,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </>
           )}
+
+          {/* SECTION 5: PERSONAL ACCOUNT */}
+          <div className="nav-section-title">Account</div>
+
+          <button
+            type="button"
+            className={navClass('profile')}
+            onClick={() => handleNav('profile')}
+            aria-current={currentTab === 'profile' ? 'page' : undefined}
+            data-tooltip="My Profile"
+            title={isCollapsed ? 'My Profile' : undefined}
+          >
+            <UserCircle size={18} aria-hidden="true" />
+            <span className="nav-item-label">My Profile</span>
+          </button>
         </nav>
 
         {/* User Profile & Sign Out Footer */}

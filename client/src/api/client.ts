@@ -19,7 +19,13 @@ export function clearAuthSession() {
 
 export function getCurrentUser(): any | null {
   const raw = localStorage.getItem(USER_KEY);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    localStorage.removeItem(USER_KEY);
+    return null;
+  }
 }
 
 export class HttpError extends Error {
@@ -53,13 +59,27 @@ export async function apiFetch<T = any>(endpoint: string, options: RequestInit =
     headers
   });
 
-  if (response.status === 401) {
-    clearAuthSession();
-    window.dispatchEvent(new CustomEvent('auth-invalid'));
-    throw new HttpError(401, 'Session expired or unauthorized. Please log in again.', 'UNAUTHENTICATED_SESSION');
-  }
-
   const data = await response.json().catch(() => ({}));
+
+  if (response.status === 401) {
+    const isCredentialCheckEndpoint =
+      endpoint.startsWith('/api/auth/login') ||
+      endpoint.startsWith('/api/auth/register') ||
+      endpoint.startsWith('/api/auth/change-password') ||
+      endpoint.startsWith('/api/auth/email') ||
+      endpoint.startsWith('/api/auth/profile');
+
+    if (!isCredentialCheckEndpoint) {
+      clearAuthSession();
+      window.dispatchEvent(new CustomEvent('auth-invalid'));
+    }
+    throw new HttpError(
+      401,
+      data.detail || data.error || 'Session expired or unauthorized. Please log in again.',
+      data.code || 'UNAUTHENTICATED_SESSION',
+      data
+    );
+  }
 
   if (!response.ok) {
     const errorMsg = data.detail || data.error || `Request failed with status ${response.status}`;
@@ -72,15 +92,58 @@ export async function apiFetch<T = any>(endpoint: string, options: RequestInit =
 
 // API methods
 export const api = {
-  // Auth
-  login: (username: string, password: string) =>
+  // Auth & Self-Registration
+  login: (identifier: string, password: string) =>
     apiFetch('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password })
+      body: JSON.stringify({ email: identifier, username: identifier, password })
+    }),
+  register: (payload: {
+    full_name: string;
+    staff_id: string;
+    email: string;
+    phone_number: string;
+    description?: string;
+    password: string;
+    confirm_password: string;
+  }) =>
+    apiFetch('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  resubmitRegistration: (payload: {
+    email: string;
+    password: string;
+    full_name: string;
+    staff_id: string;
+    phone_number: string;
+    description?: string;
+  }) =>
+    apiFetch('/api/auth/register/resubmit', {
+      method: 'POST',
+      body: JSON.stringify(payload)
     }),
   getMe: () => apiFetch('/api/auth/me'),
-  updateMyProfile: (payload: { full_name: string; email: string }) =>
+  updateMyProfile: (payload: {
+    full_name?: string;
+    email?: string;
+    phone_number?: string | null;
+    description?: string | null;
+    designation?: string | null;
+    qualifications?: string | null;
+    joined_date?: string | null;
+    date_of_birth?: string | null;
+    address?: string | null;
+    emergency_contact_name?: string | null;
+    emergency_contact_phone?: string | null;
+    currentPassword?: string;
+  }) =>
     apiFetch('/api/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  updateMyEmail: (payload: { newEmail: string; confirmEmail: string; currentPassword: string }) =>
+    apiFetch('/api/auth/email', {
       method: 'PUT',
       body: JSON.stringify(payload)
     }),
@@ -169,12 +232,39 @@ export const api = {
   removeClassTeacher: (classId: number, teacherId: number) =>
     apiFetch(`/api/academic/classes/${classId}/teachers/${teacherId}`, { method: 'DELETE' }),
 
-  // Admin
-  getUsers: () => apiFetch('/api/admin/users'),
+  // Admin & User Role Management
+  getUsers: (params: { search?: string; role?: string; account_status?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.role) query.set('role', params.role);
+    if (params.account_status) query.set('account_status', params.account_status);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return apiFetch(`/api/admin/users${qs}`);
+  },
   createUser: (payload: any) =>
     apiFetch('/api/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
   updateUser: (id: number, payload: any) =>
     apiFetch(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  resetUserPassword: (id: number) =>
+    apiFetch(`/api/admin/users/${id}/reset-password`, { method: 'POST' }),
+  getRegistrations: (status?: string) =>
+    apiFetch(`/api/admin/registrations${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  getRegistration: (id: number) => apiFetch(`/api/admin/registrations/${id}`),
+  verifyRegistration: (
+    id: number,
+    payload: { role: 'teacher' | 'section_head'; classIds?: number[]; sectionIds?: number[]; notes?: string }
+  ) =>
+    apiFetch(`/api/admin/registrations/${id}/verify`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  rejectRegistration: (id: number, reason: string) =>
+    apiFetch(`/api/admin/registrations/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    }),
+  reopenRegistration: (id: number) =>
+    apiFetch(`/api/admin/registrations/${id}/reopen`, { method: 'POST' }),
   getAssignments: () => apiFetch('/api/admin/assignments'),
   createAssignment: (payload: any) =>
     apiFetch('/api/admin/assignments', { method: 'POST', body: JSON.stringify(payload) }),
@@ -233,20 +323,26 @@ export const api = {
     return apiFetch(`/api/classroom-status/history?${params.toString()}`);
   },
 
-  // Staff & Faculty Directory (Metadata Management)
-  getTeachers: (params: { search?: string; role?: string; status?: string } = {}) => {
+  // Staff & Faculty Directory (Central Verified Staff Database)
+  getTeachers: (params: { search?: string; role?: string; status?: string; sectionId?: string | number } = {}) => {
     const query = new URLSearchParams();
     if (params.search) query.set('search', params.search);
     if (params.role) query.set('role', params.role);
     if (params.status) query.set('status', params.status);
+    if (params.sectionId !== undefined && params.sectionId !== '' && params.sectionId !== 'all') {
+      query.set('sectionId', String(params.sectionId));
+    }
     const qs = query.toString() ? `?${query.toString()}` : '';
     return apiFetch(`/api/admin/staff${qs}`);
   },
-  getStaff: (params: { search?: string; role?: string; status?: string } = {}) => {
+  getStaff: (params: { search?: string; role?: string; status?: string; sectionId?: string | number } = {}) => {
     const query = new URLSearchParams();
     if (params.search) query.set('search', params.search);
     if (params.role) query.set('role', params.role);
     if (params.status) query.set('status', params.status);
+    if (params.sectionId !== undefined && params.sectionId !== '' && params.sectionId !== 'all') {
+      query.set('sectionId', String(params.sectionId));
+    }
     const qs = query.toString() ? `?${query.toString()}` : '';
     return apiFetch(`/api/admin/staff${qs}`);
   },
@@ -260,6 +356,8 @@ export const api = {
     apiFetch(`/api/admin/staff/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   updateStaff: (id: number, payload: any) =>
     apiFetch(`/api/admin/staff/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  resetStaffPassword: (id: number) =>
+    apiFetch(`/api/admin/staff/${id}/reset-password`, { method: 'POST' }),
   deleteTeacher: (id: number) =>
     apiFetch(`/api/admin/staff/${id}`, { method: 'DELETE' }),
   deleteStaff: (id: number) =>
@@ -286,5 +384,58 @@ export const api = {
   copyTimetableSchedule: (payload: { sourceDay: string; targetDays: string[] }) =>
     apiFetch('/api/admin/settings/timetable-schedules/copy', { method: 'POST', body: JSON.stringify(payload) }),
   resetTimetableSchedule: (payload?: { day?: string }) =>
-    apiFetch('/api/admin/settings/timetable-schedules/reset-default', { method: 'POST', body: JSON.stringify(payload || {}) })
+    apiFetch('/api/admin/settings/timetable-schedules/reset-default', { method: 'POST', body: JSON.stringify(payload || {}) }),
+
+  // Yearly School Calendar Overrides
+  getSchoolCalendar: (params: {
+    year?: number;
+    month?: number;
+    dayType?: string;
+    isSchoolDay?: string;
+    search?: string;
+  } = {}) => {
+    const query = new URLSearchParams();
+    if (params.year) query.set('year', String(params.year));
+    if (params.month) query.set('month', String(params.month));
+    if (params.dayType && params.dayType !== 'all') query.set('dayType', params.dayType);
+    if (params.isSchoolDay !== undefined && params.isSchoolDay !== 'all') query.set('isSchoolDay', params.isSchoolDay);
+    if (params.search?.trim()) query.set('search', params.search.trim());
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return apiFetch(`/api/admin/settings/calendar${qs}`);
+  },
+  getSchoolCalendarDate: (date: string) =>
+    apiFetch(`/api/admin/settings/calendar/date/${encodeURIComponent(date)}`),
+  saveSchoolCalendarOverride: (payload: {
+    calendar_date?: string;
+    start_date?: string;
+    end_date?: string;
+    day_type: 'holiday' | 'exam_day' | 'special_school_day' | 'other_override';
+    title: string;
+    description?: string | null;
+    is_school_day: boolean | number;
+    timetable_day_override?: string | null;
+  }) =>
+    apiFetch('/api/admin/settings/calendar', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  updateSchoolCalendarOverride: (
+    id: number,
+    payload: {
+      calendar_date?: string;
+      day_type: 'holiday' | 'exam_day' | 'special_school_day' | 'other_override';
+      title: string;
+      description?: string | null;
+      is_school_day: boolean | number;
+      timetable_day_override?: string | null;
+    }
+  ) =>
+    apiFetch(`/api/admin/settings/calendar/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  deleteSchoolCalendarOverride: (id: number) =>
+    apiFetch(`/api/admin/settings/calendar/${id}`, {
+      method: 'DELETE'
+    })
 };

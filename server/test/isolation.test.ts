@@ -62,7 +62,7 @@ describe('3. Database Isolation and Fixture Safety Verification', () => {
     const classCount = testDb.prepare('SELECT COUNT(*) as count FROM classes').get() as { count: number };
     const studentCount = testDb.prepare('SELECT COUNT(*) as count FROM students').get() as { count: number };
 
-    assert.equal(userCount.count, 4, 'Must seed exactly 4 synthetic users');
+    assert.equal(userCount.count, 5, 'Must seed exactly 5 synthetic users');
     assert.equal(classCount.count, 2, 'Must seed exactly 2 synthetic classes');
     assert.equal(studentCount.count, 2, 'Must seed exactly 2 synthetic students');
 

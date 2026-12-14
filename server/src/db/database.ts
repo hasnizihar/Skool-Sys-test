@@ -6,6 +6,7 @@ import { runMigration004 } from './migrations/004_attendance_integrity.js';
 import { runMigration007 } from './migrations/007_school_sections_and_assignments.js';
 import { runMigration008 } from './migrations/008_classroom_status_tracking.js';
 import { runMigration009 } from './migrations/009_student_metadata_and_roll_numbers.js';
+import { runMigration010 } from './migrations/010_staff_registration_and_roles.js';
 import { createSafeDatabaseBackup, generateTimestampedBackupPath } from './backupUtils.js';
 
 export function getDbPath(): string {
@@ -144,9 +145,51 @@ export function initDatabase() {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('admin', 'class_teacher', 'subject_teacher')),
+      role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'section_head', 'teacher')),
       is_active INTEGER DEFAULT 1,
+      account_status TEXT NOT NULL DEFAULT 'verified' CHECK(account_status IN ('pending_verification', 'verified', 'suspended', 'rejected')),
+      verified_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      verified_at TEXT,
+      rejected_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      rejected_at TEXT,
+      rejection_reason TEXT,
+      suspended_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      suspended_at TEXT,
+      suspension_reason TEXT,
+      must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0, 1)),
+      last_login_at TEXT,
+      password_changed_at TEXT,
+      email_updated_at TEXT,
       token_version INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS staff_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      staff_id TEXT NOT NULL,
+      phone_number TEXT,
+      description TEXT,
+      designation TEXT,
+      qualifications TEXT,
+      joined_date TEXT,
+      date_of_birth TEXT,
+      address TEXT,
+      emergency_contact_name TEXT,
+      emergency_contact_phone TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS assignment_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      action TEXT NOT NULL CHECK(action IN ('verified_role', 'role_changed', 'assigned_class', 'removed_class', 'assigned_section', 'removed_section')),
+      target_type TEXT NOT NULL CHECK(target_type IN ('role', 'class', 'section')),
+      target_id INTEGER,
+      target_label TEXT NOT NULL,
+      changed_by_user_id INTEGER NOT NULL REFERENCES users(id),
+      notes TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -285,6 +328,7 @@ export function initDatabase() {
       start_date TEXT,
       end_date TEXT,
       is_verified INTEGER NOT NULL DEFAULT 0 CHECK(is_verified IN (0, 1)),
+      is_current INTEGER NOT NULL DEFAULT 0 CHECK(is_current IN (0, 1)),
       UNIQUE(academic_year_id, term_number)
     );
 
@@ -339,6 +383,10 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_enrollments_class ON enrollments(class_id, academic_year_id);
     CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance_sessions(date, class_id);
     CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(timestamp DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_ci ON users(LOWER(email));
+    CREATE INDEX IF NOT EXISTS idx_users_status_role ON users(account_status, role);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_profiles_staff_id_ci ON staff_profiles(LOWER(staff_id));
+    CREATE INDEX IF NOT EXISTS idx_assignment_history_staff ON assignment_history(staff_user_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS school_periods (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -422,6 +470,27 @@ export function initDatabase() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_school_daily_schedule ON school_daily_period_schedules(day_of_week, period_number);
+
+    CREATE TABLE IF NOT EXISTS school_calendar_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      calendar_date TEXT UNIQUE NOT NULL,
+      academic_year_id INTEGER REFERENCES academic_years(id) ON DELETE SET NULL,
+      day_type TEXT NOT NULL CHECK(day_type IN ('holiday', 'exam_day', 'special_school_day', 'other_override')),
+      title TEXT NOT NULL,
+      description TEXT,
+      is_school_day INTEGER NOT NULL CHECK(is_school_day IN (0, 1)),
+      timetable_day_override TEXT CHECK(
+        timetable_day_override IN ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
+        OR timetable_day_override IS NULL
+      ),
+      created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_school_calendar_date ON school_calendar_overrides(calendar_date);
+    CREATE INDEX IF NOT EXISTS idx_school_calendar_type ON school_calendar_overrides(day_type, calendar_date);
   `;
 
   db.exec(schema);
@@ -429,6 +498,13 @@ export function initDatabase() {
   // Safe migration for existing databases lacking token_version column
   try {
     db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1;');
+  } catch {
+    // Column already exists
+  }
+
+  // Safe migration for existing databases lacking academic_terms.is_current column
+  try {
+    db.exec('ALTER TABLE academic_terms ADD COLUMN is_current INTEGER NOT NULL DEFAULT 0;');
   } catch {
     // Column already exists
   }
@@ -661,6 +737,106 @@ export function initDatabase() {
       }
       throw new Error(`Migration 009 failed: ${migErr.message}. Server startup halted.`);
     }
+  }
+
+  // Safe migration 010: Strict 4-Role Model, Verification Lifecycle & 1:1 Staff Profiles
+  const vRow10 = db.prepare('PRAGMA user_version;').get() as { user_version: number };
+  const ver10 = Number(vRow10?.user_version || 0);
+
+  const usersSqlRow10 = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+    .get() as { sql?: string } | undefined;
+  const usersSql10 = usersSqlRow10?.sql || '';
+  const hasNewRoleCheck10 =
+    usersSql10.includes("'super_admin'") &&
+    usersSql10.includes("'section_head'") &&
+    usersSql10.includes("'teacher'") &&
+    !usersSql10.includes("'class_teacher'");
+
+  const hasStaffProfiles10 =
+    Number(
+      (
+        db
+          .prepare("SELECT COUNT(*) as cnt FROM sqlite_master WHERE type = 'table' AND name = 'staff_profiles'")
+          .get() as { cnt: number }
+      )?.cnt || 0
+    ) > 0;
+
+  const hasAssignmentHistory10 =
+    Number(
+      (
+        db
+          .prepare("SELECT COUNT(*) as cnt FROM sqlite_master WHERE type = 'table' AND name = 'assignment_history'")
+          .get() as { cnt: number }
+      )?.cnt || 0
+    ) > 0;
+
+  const needsMigration010 =
+    ver10 < 10 || !hasNewRoleCheck10 || !hasStaffProfiles10 || !hasAssignmentHistory10;
+
+  if (needsMigration010) {
+    let backupPath: string | null = null;
+    if (DB_PATH && DB_PATH !== ':memory:' && fs.existsSync(DB_PATH)) {
+      try {
+        const backupDir = path.join(path.dirname(path.resolve(DB_PATH)), 'backups');
+        backupPath = generateTimestampedBackupPath(DB_PATH, backupDir);
+        createSafeDatabaseBackup(db, backupPath);
+        console.log(`[Database Migration] Pre-migration backup verified at: ${backupPath}`);
+      } catch (backupErr: any) {
+        console.error('\n❌ FATAL: Pre-migration database backup failed before applying Migration 010!');
+        console.error(backupErr.message);
+        throw new Error(`Pre-migration database backup failed: ${backupErr.message}. Aborting startup.`);
+      }
+    }
+
+    try {
+      const result = runMigration010(db);
+      if (result.applied) {
+        console.log(`[Database Migration] Migration 010 applied successfully (Schema V${result.version}).`);
+      }
+    } catch (migErr: any) {
+      console.error('\n❌ FATAL: Migration 010 failed during server startup!');
+      console.error(migErr.message);
+      if (backupPath) {
+        console.error(`ACTION REQUIRED: Restore database from verified pre-migration backup: ${backupPath}`);
+      }
+      throw new Error(`Migration 010 failed: ${migErr.message}. Server startup halted.`);
+    }
+  }
+
+  ensureStaffProfileMetaColumns(db);
+}
+
+const verifiedStaffMetaDbs = new WeakSet<DatabaseSync>();
+
+function ensureTableColumn(targetDb: DatabaseSync, table: string, column: string, definition: string): void {
+  const cols = targetDb.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    targetDb.exec(`ALTER TABLE "${table}" ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+/**
+ * Ensures idempotent additive columns exist on `users` and `staff_profiles` for both
+ * existing databases and isolated test fixtures without resetting existing data.
+ */
+export function ensureStaffProfileMetaColumns(targetDb: DatabaseSync = db): void {
+  if (verifiedStaffMetaDbs.has(targetDb)) return;
+  try {
+    ensureTableColumn(targetDb, 'users', 'password_changed_at', 'TEXT');
+    ensureTableColumn(targetDb, 'users', 'email_updated_at', 'TEXT');
+
+    ensureTableColumn(targetDb, 'staff_profiles', 'designation', 'TEXT');
+    ensureTableColumn(targetDb, 'staff_profiles', 'qualifications', 'TEXT');
+    ensureTableColumn(targetDb, 'staff_profiles', 'joined_date', 'TEXT');
+    ensureTableColumn(targetDb, 'staff_profiles', 'date_of_birth', 'TEXT');
+    ensureTableColumn(targetDb, 'staff_profiles', 'address', 'TEXT');
+    ensureTableColumn(targetDb, 'staff_profiles', 'emergency_contact_name', 'TEXT');
+    ensureTableColumn(targetDb, 'staff_profiles', 'emergency_contact_phone', 'TEXT');
+
+    verifiedStaffMetaDbs.add(targetDb);
+  } catch {
+    // Non-fatal if tables are being created in custom migration order
   }
 }
 

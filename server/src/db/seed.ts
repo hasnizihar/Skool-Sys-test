@@ -202,29 +202,33 @@ export function runSeed(options?: { bypassInit?: boolean; targetDbPath?: string;
       // Table may not exist in all environments
     }
 
-    // 3. System Users & Passwords (Fictional Demo Synthetic Personas)
+    // 3. System Users & Passwords (Fictional Demo Synthetic Personas — 4-Role Architecture)
     const salt = bcrypt.genSaltSync(10);
+    const superAdminPass = bcrypt.hashSync('superadmin123', salt);
     const adminPass = bcrypt.hashSync('admin123', salt);
     const teacherPass = bcrypt.hashSync('teacher123', salt);
 
-    const userStmt = db.prepare(`
-      INSERT INTO users (username, email, password_hash, full_name, role)
-      VALUES (?, ?, ?, ?, ?)
+    const verifiedUserStmt = db.prepare(`
+      INSERT INTO users (username, email, password_hash, full_name, role, is_active, account_status, verified_at)
+      VALUES (?, ?, ?, ?, ?, 1, 'verified', datetime('now'))
     `);
 
-    // Administrative and faculty roles
-    userStmt.run('admin', 'admin@skoolsys.edu', adminPass, 'Principal', 'admin');
-    userStmt.run('vp_academic', 'vp.academic@skoolsys.edu', teacherPass, 'Mr. M.I.M. Nawas (VP Academic)', 'class_teacher');
-    userStmt.run('section_head_junior', 'sh.junior@skoolsys.edu', teacherPass, 'Mr. K.L.M. Farook (Section Head Grades 6-9)', 'class_teacher');
-    userStmt.run('section_head_senior', 'sh.senior@skoolsys.edu', teacherPass, 'Mr. S.H.M. Jameel (Section Head Grades 10-13)', 'class_teacher');
-    userStmt.run('it_admin', 'it.admin@skoolsys.edu', adminPass, 'IT Administrator', 'admin');
-    userStmt.run('teacher_nimali', 'nimali.perera@skoolsys.edu', teacherPass, 'Mrs. Nimali Perera', 'class_teacher');
-    userStmt.run('teacher_samantha', 'samantha.silva@skoolsys.edu', teacherPass, 'Mr. Samantha Silva', 'class_teacher');
-    userStmt.run('teacher_priya', 'priya.wickrama@skoolsys.edu', teacherPass, 'Ms. Priyanthi Wickramasinghe', 'class_teacher');
-    userStmt.run('teacher_fathima', 'fathima.rameeza@skoolsys.edu', teacherPass, 'Mrs. Fathima Rameeza', 'class_teacher');
-    userStmt.run('teacher_mansoor', 'mansoor.ahmed@skoolsys.edu', teacherPass, 'Mr. M.A. Mansoor', 'class_teacher');
-    userStmt.run('teacher_kamal', 'kamal.wickremesooriya@skoolsys.edu', teacherPass, 'Mr. Kamal Wickremesooriya', 'class_teacher');
-    userStmt.run('teacher_zareena', 'zareena.begum@skoolsys.edu', teacherPass, 'Mrs. Zareena Begum', 'class_teacher');
+    // Developer Super Admin (System account — excluded from School Staff Directory)
+    verifiedUserStmt.run('super_admin', 'superadmin@skoolsys.edu', superAdminPass, 'System Developer (Super Admin)', 'super_admin');
+
+    // School Staff & Leadership Roles
+    verifiedUserStmt.run('admin', 'admin@skoolsys.edu', adminPass, 'Principal', 'admin');
+    verifiedUserStmt.run('vp_academic', 'vp.academic@skoolsys.edu', teacherPass, 'Mr. M.I.M. Nawas (VP Academic)', 'section_head');
+    verifiedUserStmt.run('section_head_junior', 'sh.junior@skoolsys.edu', teacherPass, 'Mr. K.L.M. Farook (Section Head Grades 6-9)', 'section_head');
+    verifiedUserStmt.run('section_head_senior', 'sh.senior@skoolsys.edu', teacherPass, 'Mr. S.H.M. Jameel (Section Head Grades 10-13)', 'section_head');
+    verifiedUserStmt.run('it_admin', 'it.admin@skoolsys.edu', adminPass, 'IT Administrator', 'admin');
+    verifiedUserStmt.run('teacher_nimali', 'nimali.perera@skoolsys.edu', teacherPass, 'Mrs. Nimali Perera', 'teacher');
+    verifiedUserStmt.run('teacher_samantha', 'samantha.silva@skoolsys.edu', teacherPass, 'Mr. Samantha Silva', 'teacher');
+    verifiedUserStmt.run('teacher_priya', 'priya.wickrama@skoolsys.edu', teacherPass, 'Ms. Priyanthi Wickramasinghe', 'teacher');
+    verifiedUserStmt.run('teacher_fathima', 'fathima.rameeza@skoolsys.edu', teacherPass, 'Mrs. Fathima Rameeza', 'teacher');
+    verifiedUserStmt.run('teacher_mansoor', 'mansoor.ahmed@skoolsys.edu', teacherPass, 'Mr. M.A. Mansoor', 'teacher');
+    verifiedUserStmt.run('teacher_kamal', 'kamal.wickremesooriya@skoolsys.edu', teacherPass, 'Mr. Kamal Wickremesooriya', 'teacher');
+    verifiedUserStmt.run('teacher_zareena', 'zareena.begum@skoolsys.edu', teacherPass, 'Mrs. Zareena Begum', 'teacher');
 
     const adminUser = db.prepare("SELECT id FROM users WHERE username = 'admin'").get() as { id: number };
     const vpUser = db.prepare("SELECT id FROM users WHERE username = 'vp_academic'").get() as { id: number };
@@ -238,6 +242,36 @@ export function runSeed(options?: { bypassInit?: boolean; targetDbPath?: string;
     const teacherMansoor = db.prepare("SELECT id FROM users WHERE username = 'teacher_mansoor'").get() as { id: number };
     const teacherKamal = db.prepare("SELECT id FROM users WHERE username = 'teacher_kamal'").get() as { id: number };
     const teacherZareena = db.prepare("SELECT id FROM users WHERE username = 'teacher_zareena'").get() as { id: number };
+
+    db.prepare("UPDATE users SET verified_by_user_id = ? WHERE role != 'super_admin'").run(adminUser.id);
+
+    // 3b. 1:1 School Staff Profiles (excludes super_admin developer account)
+    const profileStmt = db.prepare(`
+      INSERT INTO staff_profiles (user_id, staff_id, phone_number, description)
+      VALUES (?, ?, ?, ?)
+    `);
+    profileStmt.run(adminUser.id, 'STF-001', '+94 65 224 5100', 'Principal & Institutional Head');
+    profileStmt.run(vpUser.id, 'STF-002', '+94 77 100 0002', 'Vice Principal Academic Affairs');
+    profileStmt.run(sectionHeadUser.id, 'STF-003', '+94 77 100 0003', 'Sectional Head — Junior Secondary (Grades 6–9)');
+    profileStmt.run(sectionHeadSeniorUser.id, 'STF-004', '+94 77 100 0004', 'Sectional Head — Senior & Collegiate (Grades 10–13)');
+    profileStmt.run(itAdminUser.id, 'STF-005', '+94 77 100 0005', 'School Systems & Data Operations Administrator');
+    profileStmt.run(teacherNimali.id, 'STF-006', '+94 77 201 0006', 'Grade 8-A Class Teacher & English / Arts');
+    profileStmt.run(teacherSamantha.id, 'STF-007', '+94 77 201 0007', 'Mathematics & History Teacher');
+    profileStmt.run(teacherPriya.id, 'STF-008', '+94 77 201 0008', 'Science & ICT Teacher');
+    profileStmt.run(teacherFathima.id, 'STF-009', '+94 77 201 0009', 'Grade 6-A Class Teacher & Tamil Language');
+    profileStmt.run(teacherMansoor.id, 'STF-010', '+94 77 201 0010', 'Commerce & Grade 11-A / 12-Com Class Teacher');
+    profileStmt.run(teacherKamal.id, 'STF-011', '+94 77 201 0011', 'A/L Physical Science & Grade 12-Sci Class Teacher');
+    profileStmt.run(teacherZareena.id, 'STF-012', '+94 77 201 0012', 'Islam & Social Studies Teacher');
+
+    // 3c. Sample Self-Registered Pending Verification Staff (demonstrating approval workflow)
+    const pendingUserStmt = db.prepare(`
+      INSERT INTO users (username, email, password_hash, full_name, role, is_active, account_status)
+      VALUES (?, ?, ?, ?, 'teacher', 0, 'pending_verification')
+    `);
+    const pend1 = pendingUserStmt.run('stf-104', 'ayesha.rahman@skoolsys.edu', teacherPass, 'Mrs. Ayesha Rahman');
+    profileStmt.run(Number(pend1.lastInsertRowid), 'STF-104', '+94 77 555 0104', 'Newly appointed English & Literature Teacher (Grades 6–7)');
+    const pend2 = pendingUserStmt.run('stf-105', 'haris.ismail@skoolsys.edu', teacherPass, 'Mr. Haris Ismail');
+    profileStmt.run(Number(pend2.lastInsertRowid), 'STF-105', '+94 77 555 0105', 'Sectional Coordinator candidate for G.C.E. O/L Science stream');
 
     // 4. Academic Staff Authorizations (PR-005 Multi-Tier Leadership Authorizations)
     // Notice: itAdminUser has NO academic authorization record (enforcing segregation of duties)

@@ -1,30 +1,34 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { getCurrentUser, clearAuthSession, api } from './api/client';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import { getCurrentUser, clearAuthSession, setAuthSession, getAuthToken, api } from './api/client';
 import { Login } from './pages/Login';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { OfflineBanner } from './components/OfflineBanner';
-import { Dashboard } from './pages/Dashboard';
-import { Students } from './pages/Students';
-import { Attendance } from './pages/Attendance';
-import { AttendanceReports } from './pages/AttendanceReports';
-import { AdminSettings } from './pages/AdminSettings';
-import { SchoolSettings } from './pages/SchoolSettings';
-import { UserProfile } from './pages/UserProfile';
-import { AuditLogs } from './pages/AuditLogs';
-import { ClassroomStatusMonitoring } from './pages/ClassroomStatusMonitoring';
-import { MobileClassroomStatus } from './pages/MobileClassroomStatus';
-import { MobileSequentialAttendance } from './pages/MobileSequentialAttendance';
-import { Teachers } from './pages/Teachers';
 import { getUnsyncedWorkSummary, clearCachedRostersForUser } from './api/offlineQueue';
 import { ToastProvider } from './ui';
-import { isUserSectionHead } from './utils/authUtils';
-import { ErrorState, PageContainer } from './ui/mantine';
+import { isUserSectionHead, isUserAdmin } from './utils/authUtils';
+import { Modal, PasswordInput, Button, Stack, Alert, Text } from '@mantine/core';
+import { KeyRound, AlertTriangle } from 'lucide-react';
+import { ErrorState, LoadingState, PageContainer } from './ui/mantine';
 import { MobileBottomNav } from './components/MobileBottomNav';
+
+const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
+const Students = lazy(() => import('./pages/Students').then((m) => ({ default: m.Students })));
+const Attendance = lazy(() => import('./pages/Attendance').then((m) => ({ default: m.Attendance })));
+const AttendanceReports = lazy(() => import('./pages/AttendanceReports').then((m) => ({ default: m.AttendanceReports })));
+const AdminSettings = lazy(() => import('./pages/AdminSettings').then((m) => ({ default: m.AdminSettings })));
+const SchoolSettings = lazy(() => import('./pages/SchoolSettings').then((m) => ({ default: m.SchoolSettings })));
+const UserProfile = lazy(() => import('./pages/UserProfile').then((m) => ({ default: m.UserProfile })));
+const AuditLogs = lazy(() => import('./pages/AuditLogs').then((m) => ({ default: m.AuditLogs })));
+const ClassroomStatusMonitoring = lazy(() => import('./pages/ClassroomStatusMonitoring').then((m) => ({ default: m.ClassroomStatusMonitoring })));
+const MobileClassroomStatus = lazy(() => import('./pages/MobileClassroomStatus').then((m) => ({ default: m.MobileClassroomStatus })));
+const MobileSequentialAttendance = lazy(() => import('./pages/MobileSequentialAttendance').then((m) => ({ default: m.MobileSequentialAttendance })));
+const Teachers = lazy(() => import('./pages/Teachers').then((m) => ({ default: m.Teachers })));
 
 const VALID_TABS = [
   'dashboard',
   'students',
+  'staff',
   'teachers',
   'sections',
   'attendance',
@@ -53,11 +57,16 @@ export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('skoolsys_theme') as 'light' | 'dark') || 'light';
   });
+  const [forcePassCurrent, setForcePassCurrent] = useState('');
+  const [forcePassNew, setForcePassNew] = useState('');
+  const [forcePassConfirm, setForcePassConfirm] = useState('');
+  const [forcePassError, setForcePassError] = useState<string | null>(null);
+  const [forcePassSubmitting, setForcePassSubmitting] = useState(false);
 
   // Navigation guard reference for unsubmitted attendance pop-up
   const navGuardRef = useRef<((targetTab: string) => boolean) | null>(null);
 
-  const handleNavigate = (targetTab: string) => {
+  const handleNavigate = useCallback((targetTab: string) => {
     if (targetTab === currentTab) return;
     if (navGuardRef.current) {
       const allow = navGuardRef.current(targetTab);
@@ -68,7 +77,7 @@ export function App() {
       }
     }
     setCurrentTab(targetTab);
-  };
+  }, [currentTab]);
 
   const toggleSidebarCollapsed = () => {
     setIsSidebarCollapsed((prev) => {
@@ -91,7 +100,7 @@ export function App() {
     };
     window.addEventListener('hashchange', handleHash);
     return () => window.removeEventListener('hashchange', handleHash);
-  }, [currentTab]);
+  }, [handleNavigate]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -105,8 +114,8 @@ export function App() {
     };
     window.addEventListener('auth-invalid', handleAuthInvalid);
 
-    // Verify session if user exists
-    if (user) {
+    // Verify session on startup if a session exists
+    if (getCurrentUser()) {
       api.getMe().then((res) => {
         if (res.user) setUser(res.user);
       }).catch(() => {
@@ -154,6 +163,50 @@ export function App() {
     clearAuthSession();
     setUser(null);
     setCurrentTab('dashboard');
+  };
+
+  const handleForcePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForcePassError(null);
+    if (!forcePassCurrent) {
+      setForcePassError('Enter the temporary password you used to sign in.');
+      return;
+    }
+    if (forcePassNew.length < 8 || !/[a-zA-Z]/.test(forcePassNew) || !/[0-9]/.test(forcePassNew)) {
+      setForcePassError('New password must be at least 8 characters and include both letters and numbers.');
+      return;
+    }
+    if (forcePassNew !== forcePassConfirm) {
+      setForcePassError('New passwords do not match.');
+      return;
+    }
+    if (forcePassNew === forcePassCurrent) {
+      setForcePassError('Please choose a new password different from your temporary credential.');
+      return;
+    }
+
+    try {
+      setForcePassSubmitting(true);
+      const res = await api.changePassword({
+        currentPassword: forcePassCurrent,
+        newPassword: forcePassNew
+      });
+      const updatedUser = res.user || { ...user, mustChangePassword: false };
+      if (res.token) {
+        setAuthSession(res.token, updatedUser);
+      } else {
+        const tok = getAuthToken();
+        if (tok) setAuthSession(tok, updatedUser);
+      }
+      setUser(updatedUser);
+      setForcePassCurrent('');
+      setForcePassNew('');
+      setForcePassConfirm('');
+    } catch (err: any) {
+      setForcePassError(err.message || 'Failed to update password.');
+    } finally {
+      setForcePassSubmitting(false);
+    }
   };
 
   if (!user) {
@@ -210,6 +263,7 @@ export function App() {
           />
 
           <main className="page-container">
+            <Suspense fallback={<PageContainer><LoadingState message="Loading module..." /></PageContainer>}>
             {currentTab === 'dashboard' && (
               <Dashboard onNavigate={handleNavigate} user={user} />
             )}
@@ -221,7 +275,7 @@ export function App() {
               />
             )}
             {(currentTab === 'staff' || currentTab === 'teachers') && (
-              user.role === 'admin' ? (
+              isUserAdmin(user) ? (
                 <Teachers user={user} onNavigate={handleNavigate} />
               ) : (
                 <PageContainer>
@@ -235,7 +289,18 @@ export function App() {
               )
             )}
             {currentTab === 'sections' && (
-              <AdminSettings initialTab="sections" />
+              isUserAdmin(user) ? (
+                <AdminSettings initialTab="sections" user={user} onNavigate={handleNavigate} />
+              ) : (
+                <PageContainer>
+                  <ErrorState
+                    title="Administrative Access Required"
+                    message="School sections and organizational structure management are restricted to authorized school administrators."
+                    onRetry={() => handleNavigate('dashboard')}
+                    retryLabel="Return to Dashboard"
+                  />
+                </PageContainer>
+              )
             )}
             {currentTab === 'attendance' && (
               <Attendance
@@ -271,11 +336,22 @@ export function App() {
                 </PageContainer>
               )
             )}
-            {currentTab === 'admin' && user.role === 'admin' && (
-              <AdminSettings />
+            {currentTab === 'admin' && (
+              isUserAdmin(user) ? (
+                <AdminSettings initialTab="users" user={user} onNavigate={handleNavigate} />
+              ) : (
+                <PageContainer>
+                  <ErrorState
+                    title="Administrative Access Required"
+                    message="User role management and school administration are restricted to authorized school administrators."
+                    onRetry={() => handleNavigate('dashboard')}
+                    retryLabel="Return to Dashboard"
+                  />
+                </PageContainer>
+              )
             )}
             {currentTab === 'settings' && (
-              user.role === 'admin' ? (
+              isUserAdmin(user) ? (
                 <SchoolSettings user={user} onNavigate={handleNavigate} />
               ) : (
                 <PageContainer>
@@ -291,10 +367,81 @@ export function App() {
             {currentTab === 'profile' && (
               <UserProfile user={user} onUpdateUser={setUser} onNavigate={handleNavigate} />
             )}
-            {currentTab === 'audit' && user.role === 'admin' && (
-              <AuditLogs />
+            {currentTab === 'audit' && (
+              isUserAdmin(user) ? (
+                <AuditLogs />
+              ) : (
+                <PageContainer>
+                  <ErrorState
+                    title="Administrative Access Required"
+                    message="System audit logs are restricted to authorized school administrators."
+                    onRetry={() => handleNavigate('dashboard')}
+                    retryLabel="Return to Dashboard"
+                  />
+                </PageContainer>
+              )
             )}
+            </Suspense>
           </main>
+
+          <Modal
+            opened={Boolean(user?.mustChangePassword)}
+            onClose={() => {}}
+            withCloseButton={false}
+            closeOnClickOutside={false}
+            closeOnEscape={false}
+            centered
+            title={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                <KeyRound size={18} color="#1e40af" />
+                <span>Password Change Required</span>
+              </div>
+            }
+          >
+            <form onSubmit={handleForcePasswordSubmit}>
+              <Stack gap="sm">
+                <Alert icon={<AlertTriangle size={16} />} color="amber" variant="light">
+                  <Text size="xs">
+                    You signed in with an administrator-issued temporary password. You must set a personal password before accessing school records.
+                  </Text>
+                </Alert>
+                {forcePassError && (
+                  <Alert color="red" variant="light">
+                    <Text size="xs">{forcePassError}</Text>
+                  </Alert>
+                )}
+                <PasswordInput
+                  label="Temporary Password"
+                  placeholder="Enter temporary password"
+                  required
+                  value={forcePassCurrent}
+                  onChange={(e) => setForcePassCurrent(e.currentTarget.value)}
+                />
+                <PasswordInput
+                  label="New Password"
+                  placeholder="Minimum 8 chars with letters & numbers"
+                  required
+                  value={forcePassNew}
+                  onChange={(e) => setForcePassNew(e.currentTarget.value)}
+                />
+                <PasswordInput
+                  label="Confirm New Password"
+                  placeholder="Repeat new password"
+                  required
+                  value={forcePassConfirm}
+                  onChange={(e) => setForcePassConfirm(e.currentTarget.value)}
+                />
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
+                  <Button variant="subtle" color="gray" onClick={handleLogout} type="button">
+                    Sign Out
+                  </Button>
+                  <Button type="submit" color="refinedBlue" loading={forcePassSubmitting}>
+                    Update Password & Continue
+                  </Button>
+                </div>
+              </Stack>
+            </form>
+          </Modal>
 
           <MobileBottomNav
             currentTab={currentTab}

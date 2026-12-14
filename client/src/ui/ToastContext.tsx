@@ -1,14 +1,11 @@
-import React, { useState, useCallback } from 'react';
-import { createPortal } from 'react-dom';
-import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
+import React, { useCallback } from 'react';
+import { notifications } from '@mantine/notifications';
 import {
   ToastContext,
   type ToastType,
   type ToastAction,
-  type ToastOptions,
-  type ToastItem
+  type ToastOptions
 } from './toastContextDef';
-import './toast.css';
 
 export {
   type ToastType,
@@ -18,34 +15,43 @@ export {
   type ToastContextValue
 } from './toastContextDef';
 
-export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+function mapTypeToColor(type: ToastType): string {
+  switch (type) {
+    case 'success':
+      return 'statusGreen';
+    case 'error':
+      return 'statusRed';
+    case 'warning':
+      return 'statusAmber';
+    case 'info':
+    default:
+      return 'refinedBlue';
+  }
+}
 
+export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    notifications.hide(id);
   }, []);
 
   const showToast = useCallback(
     ({
       id = Math.random().toString(36).substring(2, 9),
+      title,
       message,
       type = 'info',
-      durationMs = 5000,
-      action
+      durationMs = 5000
     }: ToastOptions) => {
-      const newToast: ToastItem = { id, message, type, durationMs, action };
-
-      setToasts((prev) => [...prev.filter((t) => t.id !== id), newToast]);
-
-      if (durationMs > 0) {
-        setTimeout(() => {
-          dismissToast(id);
-        }, durationMs);
-      }
-
+      notifications.show({
+        id,
+        title: title || undefined,
+        message,
+        color: mapTypeToColor(type),
+        autoClose: durationMs > 0 ? durationMs : false
+      });
       return id;
     },
-    [dismissToast]
+    []
   );
 
   const showSuccess = useCallback(
@@ -70,20 +76,6 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [showToast]
   );
 
-  const getIcon = (type: ToastType) => {
-    switch (type) {
-      case 'success':
-        return <CheckCircle2 size={18} aria-hidden="true" />;
-      case 'error':
-        return <AlertCircle size={18} aria-hidden="true" />;
-      case 'warning':
-        return <AlertTriangle size={18} aria-hidden="true" />;
-      case 'info':
-      default:
-        return <Info size={18} aria-hidden="true" />;
-    }
-  };
-
   return (
     <ToastContext.Provider
       value={{
@@ -96,53 +88,6 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }}
     >
       {children}
-
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="sk-toast-container"
-            aria-live="polite"
-            aria-atomic="false"
-          >
-            {toasts.map((t) => (
-              <div
-                key={t.id}
-                role={t.type === 'error' ? 'alert' : 'status'}
-                className={`sk-toast sk-toast--${t.type}`}
-              >
-                <div className="sk-toast-content">
-                  <span className="sk-toast-icon">{getIcon(t.type || 'info')}</span>
-                  <span className="sk-toast-msg">{t.message}</span>
-                </div>
-
-                <div className="sk-toast-actions">
-                  {t.action && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        t.action?.onClick();
-                        dismissToast(t.id);
-                      }}
-                      className="sk-toast-action-btn"
-                    >
-                      {t.action.label}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => dismissToast(t.id)}
-                    className="sk-toast-dismiss-btn"
-                    aria-label="Dismiss notification"
-                  >
-                    <X size={15} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>,
-          document.body
-        )}
     </ToastContext.Provider>
   );
 };

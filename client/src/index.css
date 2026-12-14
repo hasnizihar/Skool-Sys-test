@@ -809,6 +809,26 @@ textarea[data-disabled]::placeholder {
   background: var(--bg-surface);
 }
 
+/* Remove double border when .table-responsive sits inside a .card container */
+.card > .table-responsive {
+  border: none;
+  border-radius: 0;
+}
+
+/* Prevent Mantine Badges inside table cells from shrinking and truncating with ellipsis */
+.mantine-Table-td .mantine-Badge-root,
+td .mantine-Badge-root {
+  flex-shrink: 0;
+  width: max-content;
+  max-width: none;
+}
+
+.mantine-Table-td .mantine-Badge-label,
+td .mantine-Badge-label {
+  overflow: visible;
+  text-overflow: clip;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;

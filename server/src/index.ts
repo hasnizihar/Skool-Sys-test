@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { app } from './app.js';
+import { createApp } from './app.js';
 import { getJwtSecret } from './middleware/auth.js';
 
 // Strict Startup Verification: Fail fast if security configuration is missing or weak
@@ -13,6 +13,8 @@ try {
   console.error('Please configure a secure JWT_SECRET of at least 32 characters in your environment.\n');
   process.exit(1);
 }
+
+const app = createApp();
 
 const PORT = process.env.PORT || 5000;
 

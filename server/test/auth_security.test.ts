@@ -71,7 +71,7 @@ describe('PR-002: Authentication & Session Security Tests', () => {
 
       assert.equal(res.status, 401);
       const data = await res.json();
-      assert.equal(data.error, 'Invalid username or password');
+      assert.equal(data.error, 'Invalid email or password');
     });
 
     it('returns identical generic "Invalid username or password" for non-existent username', async () => {
@@ -86,7 +86,7 @@ describe('PR-002: Authentication & Session Security Tests', () => {
 
       assert.equal(res.status, 401);
       const data = await res.json();
-      assert.equal(data.error, 'Invalid username or password');
+      assert.equal(data.error, 'Invalid email or password');
     });
   });
 
@@ -207,7 +207,7 @@ describe('PR-002: Authentication & Session Security Tests', () => {
 
   describe('6. Real-time Live Role Rehydration', () => {
     it('rehydrates live role from SQLite without requiring re-login', async () => {
-      // 1. Subject teacher logs in with role 'subject_teacher'
+      // 1. Subject teacher logs in with role 'teacher'
       const loginRes = await server.request('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -233,8 +233,8 @@ describe('PR-002: Authentication & Session Security Tests', () => {
       });
       assert.equal(adminAllowed.status, 200);
 
-      // Revert role back to subject_teacher
-      db.prepare("UPDATE users SET role = 'subject_teacher' WHERE id = ?").run(fixtures.subjectTeacher.id);
+      // Revert role back to teacher
+      db.prepare("UPDATE users SET role = 'teacher' WHERE id = ?").run(fixtures.subjectTeacher.id);
     });
   });
 
@@ -259,7 +259,7 @@ describe('PR-002: Authentication & Session Security Tests', () => {
           email: 'weak@skoolsys.edu',
           password: 'weak',
           full_name: 'Weak Password User',
-          role: 'class_teacher'
+          role: 'teacher'
         })
       });
 

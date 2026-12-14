@@ -22,12 +22,12 @@ import {
   Text,
   Badge,
   Button,
-  SimpleGrid,
   ScrollArea,
   Stack,
   Box
 } from '@mantine/core';
 import { api, HttpError } from '../api/client';
+import { PREDEFINED_ABSENCE_REASONS } from '../constants/attendance';
 import {
   cacheClassRoster,
   getCachedClassRoster,
@@ -39,6 +39,7 @@ import { useToast } from '../ui/useToast';
 import { LoadingState, EmptyState } from '../ui/mantine';
 import './mobileSequentialAttendance.css';
 import { UnsubmittedAttendanceModal } from '../components/UnsubmittedAttendanceModal';
+import { CalendarOverrideBanner } from '../components/CalendarOverrideBanner';
 
 interface Props {
   user: any;
@@ -52,14 +53,6 @@ interface Props {
 }
 
 
-
-export const PREDEFINED_ABSENCE_REASONS = [
-  { id: 'sick', label: 'Sick / Medical', icon: '🩺' },
-  { id: 'leave', label: 'Approved Leave', icon: '📝' },
-  { id: 'family', label: 'Family Event', icon: '👨‍👩‍👧' },
-  { id: 'transport', label: 'Transport / Weather', icon: '🚌' },
-  { id: 'unexcused', label: 'Unexcused / Truant', icon: '❓' }
-];
 
 export const MobileSequentialAttendance: React.FC<Props> = ({
   user,
@@ -85,7 +78,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
 
   // Unsubmitted Attendance Interception Modal State
-  const initialAttendanceMapRef = React.useRef<string>('');
+  const [initialAttendanceSnapshot, setInitialAttendanceSnapshot] = useState<string>('');
   const isBypassingGuardRef = React.useRef<boolean>(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
@@ -96,6 +89,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
   const [serverRevision, setServerRevision] = useState<number>(0);
   const [rosterFingerprint, setRosterFingerprint] = useState<string>('');
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [calendarOverride, setCalendarOverride] = useState<any | null>(null);
 
   // 3. View Mode: 'card' (sequential roll-call) | 'summary' (review & submit)
   const [viewMode, setViewMode] = useState<'card' | 'summary'>('card');
@@ -121,25 +115,13 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
     };
   }, []);
 
-  // Load Classes
-  useEffect(() => {
-    loadClasses();
-  }, []);
-
-  // Load Session whenever class or date changes
-  useEffect(() => {
-    if (selectedClassId && selectedDate) {
-      loadAttendanceSession(selectedClassId, selectedDate);
-    }
-  }, [selectedClassId, selectedDate]);
-
-  const loadClasses = async () => {
+  const loadClasses = useCallback(async () => {
     try {
       const res = await api.getClasses();
       let available = res.classes || [];
 
-      // If class teacher, prioritize assigned classes
-      if (user.role === 'class_teacher' && user.assignedClassIds?.length > 0) {
+      // If teacher, prioritize assigned classes
+      if (user.role === 'teacher' && user.assignedClassIds?.length > 0) {
         const filtered = available.filter((c: any) => user.assignedClassIds.includes(c.id));
         if (filtered.length > 0) available = filtered;
       }
@@ -147,15 +129,15 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
       setClasses(available);
 
       // If teacher has only 1 class or no class currently selected
-      if (available.length > 0 && !selectedClassId) {
-        setSelectedClassId(available[0].id);
+      if (available.length > 0) {
+        setSelectedClassId((prev) => prev || available[0].id);
       }
     } catch (err) {
       console.error('Failed to load classes:', err);
     }
-  };
+  }, [user.role, user.assignedClassIds]);
 
-  const loadAttendanceSession = async (classId: number, dateStr: string) => {
+  const loadAttendanceSession = useCallback(async (classId: number, dateStr: string) => {
     setLoading(true);
     try {
       if (navigator.onLine) {
@@ -178,7 +160,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
           }
         });
         setAttendanceMap(newMap);
-        initialAttendanceMapRef.current = JSON.stringify(newMap);
+        setInitialAttendanceSnapshot(JSON.stringify(newMap));
 
         // Cache roster for offline use
         if (roster.length > 0) {
@@ -210,7 +192,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
             }
           });
           setAttendanceMap(newMap);
-          initialAttendanceMapRef.current = JSON.stringify(newMap);
+          setInitialAttendanceSnapshot(JSON.stringify(newMap));
           showWarning('Offline Mode: Loaded cached class roster.');
         } else {
           showError('Offline: No cached class roster available for this class.');
@@ -220,12 +202,46 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
       setViewMode('card');
     } catch (err: any) {
       console.error('Error loading attendance session:', err);
-      initialAttendanceMapRef.current = '';
+      setInitialAttendanceSnapshot('');
       showError(err.message || 'Failed to load class attendance.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [user.id, showError, showWarning]);
+
+  // Load Classes
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadClasses();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadClasses]);
+
+  // Load Session whenever class or date changes
+  useEffect(() => {
+    if (selectedClassId && selectedDate) {
+      const timer = setTimeout(() => {
+        void loadAttendanceSession(selectedClassId, selectedDate);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [selectedClassId, selectedDate, loadAttendanceSession]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getSchoolCalendarDate(selectedDate)
+      .then((res) => {
+        if (!cancelled) {
+          setCalendarOverride(res?.override || res?.context?.calendarOverride || null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCalendarOverride(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate]);
 
   // Current Student & Metrics
   const currentStudent = students[currentIndex] || null;
@@ -253,9 +269,9 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
 
   const hasMarksRecorded = counts.recorded > 0;
   const isDirty = useMemo(() => {
-    if (!initialAttendanceMapRef.current) return false;
-    return JSON.stringify(attendanceMap) !== initialAttendanceMapRef.current;
-  }, [attendanceMap]);
+    if (!initialAttendanceSnapshot) return false;
+    return JSON.stringify(attendanceMap) !== initialAttendanceSnapshot;
+  }, [attendanceMap, initialAttendanceSnapshot]);
 
   const isUnsubmitted = useMemo(() => {
     if (!selectedClassId || students.length === 0) return false;
@@ -562,7 +578,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
             : 'Offline: Draft queued on device.'
         );
       }
-      initialAttendanceMapRef.current = JSON.stringify(attendanceMap);
+      setInitialAttendanceSnapshot(JSON.stringify(attendanceMap));
       return true;
     } catch (err: any) {
       console.error('Save attendance error:', err);
@@ -575,7 +591,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
       } else {
         await queueOfflineAttendance(mutationPayload);
         showWarning('Network failure: Saved to offline browser queue.');
-        initialAttendanceMapRef.current = JSON.stringify(attendanceMap);
+        setInitialAttendanceSnapshot(JSON.stringify(attendanceMap));
         return true;
       }
       return false;
@@ -626,7 +642,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [viewMode, jumpDrawerOpen, absenceModalOpen, handleMarkPresent, handleMarkAbsent, students.length]);
+  }, [viewMode, jumpDrawerOpen, absenceModalOpen, handleMarkPresent, handleMarkAbsent, students.length, currentIndex]);
 
   return (
     <div className="msa-container" role="region" aria-label="Mobile Sequential Attendance">
@@ -739,6 +755,12 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
           </label>
         </div>
       </header>
+
+      {calendarOverride && (
+        <Box px="md" pt="xs">
+          <CalendarOverrideBanner override={calendarOverride} mode="attendance" compact />
+        </Box>
+      )}
 
       {/* 2. Main Content: Sequential Card Mode vs Summary Review Mode */}
       {loading ? (

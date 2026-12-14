@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import { initDatabase } from './db/database.js';
 import authRoutes from './routes/auth.js';
 import academicRoutes from './routes/academic.js';
@@ -9,15 +10,48 @@ import adminRoutes from './routes/admin.js';
 import classroomStatusRoutes from './routes/classroomStatus.js';
 import settingsRoutes from './routes/settings.js';
 
+function getAllowedCorsOrigins(): string[] {
+  const configured = (process.env.CLIENT_URL || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  if (configured.length > 0) {
+    return configured;
+  }
+
+  return [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:4173',
+    'http://127.0.0.1:4173'
+  ];
+}
+
 export function createApp(): express.Application {
   const app = express();
 
   // Initialize SQLite Schema
   initDatabase();
 
-  // Middleware
+  // Reverse-proxy IP accuracy for rate limiting & audit logs
+  app.set('trust proxy', process.env.TRUST_PROXY === 'false' ? false : 1);
+
+  // Security headers
+  app.use(helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' }
+  }));
+
+  // Explicit CORS origin allowlist (never blind-reflect arbitrary origins)
+  const allowedOrigins = new Set(getAllowedCorsOrigins());
   app.use(cors({
-    origin: true,
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error(`Origin ${origin} is not allowed by CORS policy.`));
+    },
     credentials: true
   }));
   app.use(express.json({ limit: '50mb' }));
@@ -44,14 +78,17 @@ export function createApp(): express.Application {
 
   // Global Error Handler
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.message?.includes('not allowed by CORS policy')) {
+      res.status(403).json({ error: 'Cross-origin request blocked by CORS policy.' });
+      return;
+    }
     console.error('Unhandled server error:', err);
+    const isProd = process.env.NODE_ENV === 'production';
     res.status(500).json({
       error: 'Internal Server Error',
-      message: err.message || 'An unexpected error occurred.'
+      message: isProd ? 'An unexpected error occurred.' : (err.message || 'An unexpected error occurred.')
     });
   });
 
   return app;
 }
-
-export const app = createApp();

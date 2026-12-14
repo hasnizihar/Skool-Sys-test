@@ -48,13 +48,13 @@ describe('Phase 1: School Sections, Class Assignments & Multi-Head/Teacher Scopi
       VALUES (?, ?, ?, ?, ?, 1)
     `);
 
-    const shRes = insertUser.run('sh_user_test', 'sh@test.local', passHash, 'Section Head One', 'class_teacher');
+    const shRes = insertUser.run('sh_user_test', 'sh@test.local', passHash, 'Section Head One', 'section_head');
     const shId = Number(shRes.lastInsertRowid);
 
-    const dualRes = insertUser.run('dual_user_test', 'dual@test.local', passHash, 'Dual Role Teacher', 'class_teacher');
+    const dualRes = insertUser.run('dual_user_test', 'dual@test.local', passHash, 'Dual Role Teacher', 'teacher');
     const dualId = Number(dualRes.lastInsertRowid);
 
-    const regRes = insertUser.run('reg_teacher_test', 'reg@test.local', passHash, 'Regular Teacher', 'class_teacher');
+    const regRes = insertUser.run('reg_teacher_test', 'reg@test.local', passHash, 'Regular Teacher', 'teacher');
     const regId = Number(regRes.lastInsertRowid);
 
     // Login each user

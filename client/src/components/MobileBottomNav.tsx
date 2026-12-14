@@ -7,6 +7,7 @@ import {
   Menu
 } from 'lucide-react';
 import './mobileBottomNav.css';
+import { isUserSectionHead, isUserClassTeacher } from '../utils/authUtils';
 
 interface MobileBottomNavProps {
   currentTab: string;
@@ -21,9 +22,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onOpenMore,
   user
 }) => {
-  const isAdmin = user?.role === 'admin';
-  const isSectionHead = user?.role === 'section_head' || isAdmin;
-  const isClassTeacher = user?.role === 'class_teacher' || isAdmin;
+  const isSectionHead = isUserSectionHead(user);
+  const isClassTeacher = isUserClassTeacher(user);
   const attendanceTarget = isClassTeacher ? 'mobile-attendance' : 'attendance-reports';
   const isAttendanceActive = currentTab === 'attendance' || currentTab === 'mobile-attendance' || currentTab === 'attendance-reports';
   const statusTarget = isSectionHead ? 'mobile-classroom-status' : 'classroom-status';
@@ -73,7 +73,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
       <button
         type="button"
-        className={`mobile-nav-btn ${['admin', 'settings', 'audit', 'teachers', 'sections'].includes(currentTab) ? 'active' : ''}`}
+        className={`mobile-nav-btn ${['admin', 'settings', 'audit', 'staff', 'teachers', 'sections', 'profile'].includes(currentTab) ? 'active' : ''}`}
         onClick={onOpenMore}
         aria-label="More navigation options"
       >

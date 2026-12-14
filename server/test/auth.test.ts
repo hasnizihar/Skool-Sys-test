@@ -50,7 +50,7 @@ describe('2. Authentication and Authorization Baseline Tests', () => {
 
     assert.equal(res.status, 401);
     const body = await res.json();
-    assert.ok(body.error.includes('Invalid username or password') || body.error.includes('Invalid credentials'));
+    assert.ok(body.error.includes('Invalid email or password') || body.error.includes('Invalid username or password') || body.error.includes('Invalid credentials'));
   });
 
   it('POST /api/auth/login rejects non-existent users with 401', async () => {
@@ -137,7 +137,7 @@ describe('2. Authentication and Authorization Baseline Tests', () => {
     assert.equal(meRes.status, 200);
     const meBody = await meRes.json();
     assert.equal(meBody.user.username, fixtures.classTeacher.username);
-    assert.equal(meBody.user.role, 'class_teacher');
+    assert.equal(meBody.user.role, 'teacher');
     assert.ok(Array.isArray(meBody.user.assignedClassIds));
     assert.ok(meBody.user.assignedClassIds.includes(fixtures.classTeacher.classId));
   });
@@ -166,7 +166,8 @@ describe('2. Authentication and Authorization Baseline Tests', () => {
         },
         body: JSON.stringify({
           full_name: 'Updated Faculty Member Name',
-          email: 'updated.faculty@kcc.local'
+          email: 'updated.faculty@kcc.local',
+          currentPassword: fixtures.classTeacher.password
         })
       });
 
@@ -175,6 +176,9 @@ describe('2. Authentication and Authorization Baseline Tests', () => {
       assert.equal(data.success, true);
       assert.equal(data.user.full_name, 'Updated Faculty Member Name');
       assert.equal(data.user.email, 'updated.faculty@kcc.local');
+      if (data.token) {
+        userToken = data.token;
+      }
     });
 
     it('PUT /api/auth/profile rejects invalid email or missing name (400 Bad Request)', async () => {
@@ -204,7 +208,8 @@ describe('2. Authentication and Authorization Baseline Tests', () => {
         },
         body: JSON.stringify({
           full_name: 'Test Name',
-          email: fixtures.adminUser.username + '@test.local' // admin's email
+          email: fixtures.adminUser.username + '@test.local', // admin's email
+          currentPassword: fixtures.classTeacher.password
         })
       });
 

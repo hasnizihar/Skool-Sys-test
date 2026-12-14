@@ -46,7 +46,7 @@ describe('Phase 2: Live Classroom Status Tracking & 9-Period Timetable Tests', (
 
     const insertUser = db.prepare(`
       INSERT INTO users (username, email, password_hash, full_name, role, is_active)
-      VALUES (?, ?, ?, ?, 'class_teacher', 1)
+      VALUES (?, ?, ?, ?, 'teacher', 1)
     `);
 
     const sh1Id = Number(insertUser.run('sh1_phase2', 'sh1@kcc.local', passHash, 'Section Head Junior').lastInsertRowid);
@@ -108,7 +108,7 @@ describe('Phase 2: Live Classroom Status Tracking & 9-Period Timetable Tests', (
     it('applies cleanly and is idempotent on up-to-date schema', () => {
       const res = runMigration008(db);
       assert.equal(res.applied, false, 'Migration should not re-apply when already at V8');
-      assert.equal(res.version, TARGET_SCHEMA_VERSION, 'Schema version must be 8');
+      assert.ok(res.version >= TARGET_SCHEMA_VERSION, 'Schema version must be at least 8');
     });
 
     it('upgrades a Schema V7 database to Schema V8', () => {

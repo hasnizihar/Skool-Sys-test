@@ -52,6 +52,7 @@ export async function startTestServer(options?: TestServerOptions): Promise<Test
   };
 
   const close = async (): Promise<void> => {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });

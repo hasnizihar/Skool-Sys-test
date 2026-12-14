@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -8,19 +8,15 @@ import {
   Search,
   Send,
   Download,
-  Info,
   UserCheck,
   X,
   Sparkles,
   LayoutList,
-  School,
   WifiOff,
   Users,
   ArrowLeft,
-  ArrowRight,
   ChevronLeft,
   ChevronRight,
-  Layers,
   Check,
   Edit3
 } from 'lucide-react';
@@ -28,21 +24,20 @@ import {
   Badge,
   Paper,
   Button,
-  ScrollArea,
   Group,
   Stack,
   Text,
-  Title,
   SimpleGrid,
   Box,
-  Alert,
-  Tooltip,
   SegmentedControl,
   Modal
 } from '@mantine/core';
 import { api, HttpError } from '../api/client';
-import { MobileSequentialAttendance, PREDEFINED_ABSENCE_REASONS } from './MobileSequentialAttendance';
+import { isUserAdmin } from '../utils/authUtils';
+import { MobileSequentialAttendance } from './MobileSequentialAttendance';
+import { PREDEFINED_ABSENCE_REASONS } from '../constants/attendance';
 import { UnsubmittedAttendanceModal } from '../components/UnsubmittedAttendanceModal';
+import { CalendarOverrideBanner } from '../components/CalendarOverrideBanner';
 import {
   cacheClassRoster,
   getCachedClassRoster,
@@ -65,6 +60,8 @@ interface AttendanceProps {
   onNavigate?: (tab: string) => void;
   registerNavGuard?: (guard: ((targetTab: string) => boolean) | null) => void;
 }
+
+const getNowIsoTimestamp = () => new Date().toISOString();
 
 export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, registerNavGuard }) => {
   const toast = useToast();
@@ -96,6 +93,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isOfflineMode, setIsOfflineMode] = useState(!navigator.onLine);
+  const [calendarOverride, setCalendarOverride] = useState<any | null>(null);
 
   // Concurrency Conflict Modal State with Per-Student Diff Comparison
   const [conflictModal, setConflictModal] = useState<{
@@ -118,7 +116,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
   const [customReason, setCustomReason] = useState<string>('');
 
   // Unsubmitted Attendance Interception Modal State
-  const initialAttendanceMapRef = React.useRef<string>('');
+  const [initialAttendanceSnapshot, setInitialAttendanceSnapshot] = useState<string>('');
   const isBypassingGuardRef = React.useRef<boolean>(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
@@ -143,9 +141,9 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
 
   const hasMarksRecorded = counts.recorded > 0;
   const isDirty = useMemo(() => {
-    if (!initialAttendanceMapRef.current) return false;
-    return JSON.stringify(attendanceMap) !== initialAttendanceMapRef.current;
-  }, [attendanceMap]);
+    if (!initialAttendanceSnapshot) return false;
+    return JSON.stringify(attendanceMap) !== initialAttendanceSnapshot;
+  }, [attendanceMap, initialAttendanceSnapshot]);
 
   const isUnsubmitted = useMemo(() => {
     if (!selectedClassId || students.length === 0) return false;
@@ -238,57 +236,14 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
     setPendingLeaveAction(null);
   };
 
+  const classesRef = useRef<any[]>(classes);
   useEffect(() => {
-    loadHierarchy(selectedDate);
+    classesRef.current = classes;
+  }, [classes]);
 
-    const handleOnline = () => setIsOfflineMode(false);
-    const handleOffline = () => setIsOfflineMode(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+  const initialDateRef = useRef(selectedDate);
 
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
-  // Reusable refresh for daily report summaries
-  const refreshDailySummaries = useCallback(async (dateStr: string = selectedDate) => {
-    try {
-      const res = await api.getDailyAttendanceReport(dateStr);
-      const reportList = res?.summaries || res?.classes || [];
-      const sumMap: Record<number, any> = {};
-      reportList.forEach((s: any) => {
-        sumMap[s.class_id] = s;
-      });
-      setDailySummaries(sumMap);
-    } catch {
-      // ignore
-    }
-  }, [selectedDate]);
-
-  // When date changes, refresh daily report summaries
-  useEffect(() => {
-    refreshDailySummaries(selectedDate);
-  }, [selectedDate, refreshDailySummaries]);
-
-  useEffect(() => {
-    if (selectedClassId && selectedDate && displayMode === 'table') {
-      loadAttendanceSession(selectedClassId, selectedDate);
-    }
-  }, [selectedClassId, selectedDate, displayMode]);
-
-  // Auto-sync selectedSectionId if selectedClassId is set
-  useEffect(() => {
-    if (selectedClassId && !selectedSectionId && classes.length > 0) {
-      const target = classes.find((c) => c.id === selectedClassId);
-      if (target?.section_id) {
-        setSelectedSectionId(target.section_id);
-      }
-    }
-  }, [selectedClassId, selectedSectionId, classes]);
-
-  const loadHierarchy = async (dateStr: string) => {
+  const loadHierarchy = useCallback(async (dateStr: string) => {
     try {
       setLoadingHierarchy(true);
       const [classRes, secRes, dailyRes] = await Promise.all([
@@ -299,8 +254,8 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
 
       let availableClasses = classRes.classes || [];
 
-      // If user is class teacher, prioritize assigned classes
-      if (user.role === 'class_teacher' && user.assignedClassIds?.length > 0) {
+      // If user is a teacher, prioritize assigned classes
+      if (user.role === 'teacher' && user.assignedClassIds?.length > 0) {
         const filtered = availableClasses.filter((c: any) =>
           user.assignedClassIds.includes(c.id)
         );
@@ -329,7 +284,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
       if (rawSections.length > 0) {
         enrichedSections = rawSections
           .filter((sec: any) => {
-            if (user.role === 'admin') return true;
+            if (isUserAdmin(user)) return true;
             return accessibleClassSectionIds.has(sec.id);
           })
           .map((sec: any) => {
@@ -341,7 +296,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
               totalStudents: secClasses.reduce((acc: number, c: any) => acc + (c.student_count || 0), 0)
             };
           })
-          .filter((sec: any) => sec.classes.length > 0 || user.role === 'admin');
+          .filter((sec: any) => sec.classes.length > 0 || isUserAdmin(user));
       }
 
       // Check for leftover classes without a section or whose section wasn't returned
@@ -374,15 +329,15 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
     } finally {
       setLoadingHierarchy(false);
     }
-  };
+  }, [user]);
 
-  const loadAttendanceSession = async (classId: number, date: string) => {
+  const loadAttendanceSession = useCallback(async (classId: number, date: string) => {
     try {
       setLoading(true);
       setSaveSuccessMsg(null);
       setErrorMessage(null);
 
-      const targetClass = classes.find((c) => c.id === classId);
+      const targetClass = classesRef.current.find((c) => c.id === classId);
       const academicYearId = targetClass?.academic_year_id || 1;
 
       if (navigator.onLine) {
@@ -414,7 +369,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
           };
         });
         setAttendanceMap(newMap);
-        initialAttendanceMapRef.current = JSON.stringify(newMap);
+        setInitialAttendanceSnapshot(JSON.stringify(newMap));
       } else {
         // Offline: Load from IndexedDB v2 cache for this specific date
         setIsOfflineMode(true);
@@ -431,20 +386,20 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
             };
           });
           setAttendanceMap(newMap);
-          initialAttendanceMapRef.current = JSON.stringify(newMap);
+          setInitialAttendanceSnapshot(JSON.stringify(newMap));
         } else {
           setStudents([]);
           setServerRevision(0);
           setRosterFingerprint('');
           setAttendanceMap({});
-          initialAttendanceMapRef.current = '';
+          setInitialAttendanceSnapshot('');
           setErrorMessage(`No offline register cached for Class ${classId} on Date ${date}. Connect to school network to download this register.`);
         }
       }
     } catch (err: any) {
       console.warn('Network error loading session, falling back to offline cache:', err);
       setIsOfflineMode(true);
-      const targetClass = classes.find((c) => c.id === classId);
+      const targetClass = classesRef.current.find((c) => c.id === classId);
       const cached = await getCachedClassRoster(user.id, targetClass?.academic_year_id || 1, classId, date);
       if (cached) {
         setStudents(cached.students || []);
@@ -458,19 +413,95 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
           };
         });
         setAttendanceMap(newMap);
-        initialAttendanceMapRef.current = JSON.stringify(newMap);
+        setInitialAttendanceSnapshot(JSON.stringify(newMap));
       } else {
         setStudents([]);
         setServerRevision(0);
         setRosterFingerprint('');
         setAttendanceMap({});
-        initialAttendanceMapRef.current = '';
+        setInitialAttendanceSnapshot('');
         setErrorMessage(`Network error: No offline register cached for Date ${date}. Connect to school network to download this register.`);
       }
     } finally {
       setLoading(false);
     }
-  };
+  }, [user.id]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadHierarchy(initialDateRef.current);
+    }, 0);
+
+    const handleOnline = () => setIsOfflineMode(false);
+    const handleOffline = () => setIsOfflineMode(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [loadHierarchy]);
+
+  // Reusable refresh for daily report summaries
+  const refreshDailySummaries = useCallback(async (dateStr: string = selectedDate) => {
+    try {
+      const res = await api.getDailyAttendanceReport(dateStr);
+      const reportList = res?.summaries || res?.classes || [];
+      const sumMap: Record<number, any> = {};
+      reportList.forEach((s: any) => {
+        sumMap[s.class_id] = s;
+      });
+      setDailySummaries(sumMap);
+    } catch {
+      // ignore
+    }
+  }, [selectedDate]);
+
+  // When date changes, refresh daily report summaries
+  useEffect(() => {
+    refreshDailySummaries(selectedDate);
+  }, [selectedDate, refreshDailySummaries]);
+
+  // Fetch Yearly School Calendar override (holiday / exam / special day) for selectedDate
+  useEffect(() => {
+    let cancelled = false;
+    api.getSchoolCalendarDate(selectedDate)
+      .then((res) => {
+        if (!cancelled) {
+          setCalendarOverride(res?.override || res?.context?.calendarOverride || null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCalendarOverride(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (selectedClassId && selectedDate && displayMode === 'table') {
+      const timer = setTimeout(() => {
+        void loadAttendanceSession(selectedClassId, selectedDate);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [selectedClassId, selectedDate, displayMode, loadAttendanceSession]);
+
+  // Auto-sync selectedSectionId if selectedClassId is set
+  useEffect(() => {
+    if (selectedClassId && !selectedSectionId && classes.length > 0) {
+      const target = classes.find((c) => c.id === selectedClassId);
+      if (target?.section_id) {
+        const timer = setTimeout(() => {
+          setSelectedSectionId(target.section_id);
+        }, 0);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [selectedClassId, selectedSectionId, classes]);
 
   const handleStatusChange = (studentId: number, status: string) => {
     setAttendanceMap((prev) => {
@@ -566,22 +597,6 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
     setActiveStudentForAbsence(null);
     setSelectedReason(null);
     setCustomReason('');
-  };
-
-  const handleRemarksChange = (studentId: number, remarks: string) => {
-    setAttendanceMap((prev) => ({
-      ...prev,
-      [studentId]: {
-        ...prev[studentId],
-        remarks
-      }
-    }));
-  };
-
-  const handleQuickRemark = (studentId: number, tag: string) => {
-    const existing = attendanceMap[studentId]?.remarks || '';
-    const updated = existing ? `${existing}; ${tag}` : tag;
-    handleRemarksChange(studentId, updated);
   };
 
   const handleMarkAll = (status: string) => {
@@ -704,7 +719,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
       rosterFingerprint,
       records: activeRecords,
       notes: sessionNotes || null,
-      timestamp: new Date().toISOString(),
+      timestamp: getNowIsoTimestamp(),
       status: 'pending'
     };
 
@@ -760,7 +775,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
         toast.showWarning(mode === 'submitted' ? 'Final register queued offline.' : 'Draft queued offline.');
       }
 
-      initialAttendanceMapRef.current = JSON.stringify(attendanceMap);
+      setInitialAttendanceSnapshot(JSON.stringify(attendanceMap));
       setTimeout(() => setSaveSuccessMsg(null), 6000);
       return true;
     } catch (err: any) {
@@ -787,7 +802,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
         const queuedText = 'Network transport failure: Register safely queued in offline browser storage.';
         setSaveSuccessMsg(queuedText);
         toast.showWarning('Network failure: Saved to offline storage.');
-        initialAttendanceMapRef.current = JSON.stringify(attendanceMap);
+        setInitialAttendanceSnapshot(JSON.stringify(attendanceMap));
         return true;
       }
       return false;
@@ -1206,6 +1221,12 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
           )}
         </div>
       </div>
+
+      {calendarOverride && (
+        <Box mb="md">
+          <CalendarOverrideBanner override={calendarOverride} mode="attendance" />
+        </Box>
+      )}
 
       {/* ================================================================ */}
       {/* 1. SECTIONS SELECTION LEVEL (CARDS)                               */}

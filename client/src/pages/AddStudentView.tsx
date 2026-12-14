@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Hash,
-  MapPin,
   Briefcase,
   Mail
 } from 'lucide-react';
@@ -170,11 +169,12 @@ export const AddStudentView: React.FC<AddStudentViewProps> = ({
   };
 
   // Track unsaved modifications
+  const formDirtyFlag = form.isDirty();
   const isFormDirty = useMemo(() => {
     if (successInfo) return false;
     const v = form.values;
     return (
-      form.isDirty() ||
+      formDirtyFlag ||
       !!(
         v.admission_no.trim() ||
         v.full_name.trim() ||
@@ -188,7 +188,7 @@ export const AddStudentView: React.FC<AddStudentViewProps> = ({
         v.guardian_email.trim()
       )
     );
-  }, [form.values, successInfo]);
+  }, [formDirtyFlag, form.values, successInfo]);
 
   const handleAttemptLeave = (action: () => void) => {
     if (isFormDirty) {
