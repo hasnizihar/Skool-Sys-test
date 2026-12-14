@@ -261,12 +261,17 @@ router.get('/reports/daily', requireAuth, (req, res) => {
   let classes = classSummaries;
   let absents = absentStudents;
 
-  // Record-level permission check: non-admin teachers only see reports for their assigned classes
+  // Record-level permission check: non-admin users only see reports for classes they can access
   if (!isAdminRole(req.user!.role)) {
-    const assignments = getUserAssignments(req.user!.id);
-    const allowed = new Set(assignments.assignedClassIds);
-    classes = classSummaries.filter((c: any) => allowed.has(Number(c.class_id)));
-    absents = absentStudents.filter((st: any) => allowed.has(Number(st.class_id)));
+    const allowedClassIds = new Set<number>();
+    classSummaries.forEach((c: any) => {
+      const id = Number(c.class_id);
+      if (canViewClassAttendance(req.user!, id)) {
+        allowedClassIds.add(id);
+      }
+    });
+    classes = classSummaries.filter((c: any) => allowedClassIds.has(Number(c.class_id)));
+    absents = absentStudents.filter((st: any) => allowedClassIds.has(Number(st.class_id)));
   }
 
   res.json({

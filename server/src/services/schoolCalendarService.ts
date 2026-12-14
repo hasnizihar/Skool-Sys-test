@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { db } from '../db/database.js';
 import { isValidCivilDate } from '../utils/dateUtils.js';
+import { parseCsvRows } from '../utils/csv.js';
 import { VALID_DAYS_OF_WEEK, DayOfWeek } from './schoolSettingsService.js';
 
 export type CalendarDayType = 'holiday' | 'exam_day' | 'special_school_day' | 'other_override';
@@ -263,6 +264,25 @@ export function listCalendarOverrides(
   return { overrides, counts };
 }
 
+function buildOverrideUpsertStatement(targetDb: DatabaseSync) {
+  return targetDb.prepare(`
+    INSERT INTO school_calendar_overrides (
+      calendar_date, academic_year_id, day_type, title, description,
+      is_school_day, timetable_day_override, created_by_user_id, updated_by_user_id,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+    ON CONFLICT(calendar_date) DO UPDATE SET
+      academic_year_id = excluded.academic_year_id,
+      day_type = excluded.day_type,
+      title = excluded.title,
+      description = excluded.description,
+      is_school_day = excluded.is_school_day,
+      timetable_day_override = excluded.timetable_day_override,
+      updated_by_user_id = excluded.updated_by_user_id,
+      updated_at = datetime('now')
+  `);
+}
+
 export function upsertCalendarOverride(
   raw: {
     calendar_date?: string;
@@ -290,22 +310,7 @@ export function upsertCalendarOverride(
 
   targetDb.exec('BEGIN IMMEDIATE;');
   try {
-    const upsertStmt = targetDb.prepare(`
-      INSERT INTO school_calendar_overrides (
-        calendar_date, academic_year_id, day_type, title, description,
-        is_school_day, timetable_day_override, created_by_user_id, updated_by_user_id,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-      ON CONFLICT(calendar_date) DO UPDATE SET
-        academic_year_id = excluded.academic_year_id,
-        day_type = excluded.day_type,
-        title = excluded.title,
-        description = excluded.description,
-        is_school_day = excluded.is_school_day,
-        timetable_day_override = excluded.timetable_day_override,
-        updated_by_user_id = excluded.updated_by_user_id,
-        updated_at = datetime('now')
-    `);
+    const upsertStmt = buildOverrideUpsertStatement(targetDb);
 
     for (const d of dates) {
       const yearId = resolveAcademicYearId(d, targetDb);
@@ -336,6 +341,331 @@ export function upsertCalendarOverride(
     } catch {}
     throw err;
   }
+}
+
+const CSV_DAY_TYPE_ALIASES: Record<string, CalendarDayType> = {
+  holiday: 'holiday',
+  closed: 'holiday',
+  public_holiday: 'holiday',
+  school_holiday: 'holiday',
+  exam: 'exam_day',
+  exam_day: 'exam_day',
+  examination: 'exam_day',
+  examinations: 'exam_day',
+  special: 'special_school_day',
+  special_school_day: 'special_school_day',
+  special_saturday: 'special_school_day',
+  saturday_school: 'special_school_day',
+  makeup_day: 'special_school_day',
+  other: 'other_override',
+  other_override: 'other_override',
+  event: 'other_override',
+  special_event: 'other_override'
+};
+
+function parseCsvSchoolDayFlag(rawVal: string | undefined, defaultFlag: number): number | null {
+  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+    return defaultFlag;
+  }
+  const normalized = String(rawVal).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'y', 'open'].includes(normalized)) return 1;
+  if (['0', 'false', 'no', 'n', 'closed'].includes(normalized)) return 0;
+  return null;
+}
+
+export interface CalendarCsvPreviewRow {
+  rowNumber: number;
+  start_date: string;
+  end_date: string;
+  dayCount: number;
+  day_type: CalendarDayType | string;
+  title: string;
+  description: string | null;
+  is_school_day: number;
+  timetable_day_override: DayOfWeek | null;
+  status: 'valid' | 'overwrite' | 'duplicate' | 'invalid';
+  error?: string;
+  dates?: string[];
+}
+
+export function importCalendarOverridesCsv(
+  csvData: string,
+  options: { mode?: 'preview' | 'commit'; overwriteExisting?: boolean } = {},
+  userId: number,
+  targetDb: DatabaseSync = db
+) {
+  ensureCalendarSchema(targetDb);
+
+  if (!csvData || typeof csvData !== 'string' || !csvData.trim()) {
+    throw new CalendarServiceError(400, 'CSV data is required.', 'INVALID_CSV');
+  }
+
+  const mode = options.mode === 'commit' ? 'commit' : 'preview';
+  const overwriteExisting = options.overwriteExisting !== undefined ? Boolean(options.overwriteExisting) : true;
+  const rows = parseCsvRows(csvData);
+
+  if (rows.length === 0) {
+    throw new CalendarServiceError(400, 'CSV file contains no data rows.', 'EMPTY_CSV');
+  }
+  if (rows.length > 500) {
+    throw new CalendarServiceError(400, 'CSV upload cannot exceed 500 rows per batch.', 'CSV_TOO_LARGE');
+  }
+
+  const existingRows = targetDb
+    .prepare('SELECT id, calendar_date, title, day_type FROM school_calendar_overrides')
+    .all() as Array<{ id: number; calendar_date: string; title: string; day_type: string }>;
+  const existingByDate = new Map(existingRows.map((r) => [r.calendar_date, r]));
+  const seenCsvDates = new Map<string, number>();
+
+  const preview: CalendarCsvPreviewRow[] = [];
+  let validCount = 0;
+  let overwriteCount = 0;
+  let duplicateCount = 0;
+  let invalidCount = 0;
+  let totalExpandedDates = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const rowNumber = i + 1;
+    const startDate = String(row.start_date || row.calendar_date || row.date || '').trim();
+    const endDate = String(row.end_date || startDate).trim();
+    const rawDayType = String(row.day_type || row.category || row.type || '').trim();
+    const normalizedDayType = CSV_DAY_TYPE_ALIASES[rawDayType.toLowerCase().replace(/[\s-]+/g, '_')] || '';
+    const titleRaw = String(row.title || row.event || row.name || '').trim();
+    const descriptionRaw = String(row.description || row.notes || row.remarks || '').trim();
+    const rawSchoolDay = row.is_school_day ?? row.school_open ?? row.open;
+    const rawTimetableDay = String(row.timetable_day_override || row.timetable_day || row.timetable || row.schedule_day || '').trim();
+
+    if (!startDate) {
+      invalidCount++;
+      preview.push({
+        rowNumber,
+        start_date: '',
+        end_date: '',
+        dayCount: 0,
+        day_type: rawDayType || 'holiday',
+        title: titleRaw,
+        description: descriptionRaw || null,
+        is_school_day: 0,
+        timetable_day_override: null,
+        status: 'invalid',
+        error: 'Missing date / start_date (expected YYYY-MM-DD).'
+      });
+      continue;
+    }
+
+    if (!normalizedDayType) {
+      invalidCount++;
+      preview.push({
+        rowNumber,
+        start_date: startDate,
+        end_date: endDate,
+        dayCount: 0,
+        day_type: rawDayType || 'invalid',
+        title: titleRaw,
+        description: descriptionRaw || null,
+        is_school_day: 0,
+        timetable_day_override: null,
+        status: 'invalid',
+        error: `Invalid day_type '${rawDayType}'. Use holiday, exam_day, special_school_day, or other_override.`
+      });
+      continue;
+    }
+
+    const parsedSchoolDay = parseCsvSchoolDayFlag(rawSchoolDay, normalizedDayType === 'holiday' ? 0 : 1);
+    if (parsedSchoolDay === null) {
+      invalidCount++;
+      preview.push({
+        rowNumber,
+        start_date: startDate,
+        end_date: endDate,
+        dayCount: 0,
+        day_type: normalizedDayType,
+        title: titleRaw,
+        description: descriptionRaw || null,
+        is_school_day: 0,
+        timetable_day_override: null,
+        status: 'invalid',
+        error: `Invalid is_school_day value '${rawSchoolDay}'. Use 1/0, true/false, or yes/no.`
+      });
+      continue;
+    }
+
+    try {
+      const dates = expandCivilDateRange(startDate, endDate, 90);
+      const normalized = validateAndNormalizePayload({
+        day_type: normalizedDayType,
+        title: titleRaw,
+        description: descriptionRaw || null,
+        is_school_day: parsedSchoolDay,
+        timetable_day_override: rawTimetableDay || null
+      });
+
+      if (totalExpandedDates + dates.length > 366) {
+        throw new CalendarServiceError(
+          400,
+          'Total expanded dates across CSV batch cannot exceed 366 days.',
+          'BATCH_DATE_LIMIT'
+        );
+      }
+
+      const duplicateInCsv = dates.find((d) => seenCsvDates.has(d));
+      if (duplicateInCsv) {
+        duplicateCount++;
+        preview.push({
+          rowNumber,
+          start_date: startDate,
+          end_date: endDate,
+          dayCount: dates.length,
+          day_type: normalized.dayType,
+          title: normalized.title,
+          description: normalized.description,
+          is_school_day: normalized.isSchoolDay,
+          timetable_day_override: normalized.timetableDayOverride,
+          status: 'duplicate',
+          error: `Date ${duplicateInCsv} duplicates earlier CSV row ${seenCsvDates.get(duplicateInCsv)}.`
+        });
+        continue;
+      }
+
+      for (const d of dates) {
+        seenCsvDates.set(d, rowNumber);
+      }
+      totalExpandedDates += dates.length;
+
+      const existingMatch = dates.find((d) => existingByDate.has(d));
+      if (existingMatch) {
+        const existingInfo = existingByDate.get(existingMatch)!;
+        if (!overwriteExisting) {
+          duplicateCount++;
+          preview.push({
+            rowNumber,
+            start_date: startDate,
+            end_date: endDate,
+            dayCount: dates.length,
+            day_type: normalized.dayType,
+            title: normalized.title,
+            description: normalized.description,
+            is_school_day: normalized.isSchoolDay,
+            timetable_day_override: normalized.timetableDayOverride,
+            status: 'duplicate',
+            error: `Already configured on ${existingMatch} ("${existingInfo.title}").`
+          });
+          continue;
+        }
+
+        overwriteCount++;
+        preview.push({
+          rowNumber,
+          start_date: startDate,
+          end_date: endDate,
+          dayCount: dates.length,
+          day_type: normalized.dayType,
+          title: normalized.title,
+          description: normalized.description,
+          is_school_day: normalized.isSchoolDay,
+          timetable_day_override: normalized.timetableDayOverride,
+          status: 'overwrite',
+          error: `Replaces existing override on ${existingMatch} ("${existingInfo.title}").`,
+          dates
+        });
+        continue;
+      }
+
+      validCount++;
+      preview.push({
+        rowNumber,
+        start_date: startDate,
+        end_date: endDate,
+        dayCount: dates.length,
+        day_type: normalized.dayType,
+        title: normalized.title,
+        description: normalized.description,
+        is_school_day: normalized.isSchoolDay,
+        timetable_day_override: normalized.timetableDayOverride,
+        status: 'valid',
+        dates
+      });
+    } catch (err: any) {
+      invalidCount++;
+      preview.push({
+        rowNumber,
+        start_date: startDate,
+        end_date: endDate,
+        dayCount: 0,
+        day_type: normalizedDayType,
+        title: titleRaw,
+        description: descriptionRaw || null,
+        is_school_day: parsedSchoolDay,
+        timetable_day_override: null,
+        status: 'invalid',
+        error: err.message || 'Invalid calendar row.'
+      });
+    }
+  }
+
+  const eligibleRows = preview.filter(
+    (r) => r.status === 'valid' || (overwriteExisting && r.status === 'overwrite')
+  );
+
+  if (mode === 'preview') {
+    return {
+      totalRows: rows.length,
+      validCount,
+      overwriteCount,
+      duplicateCount,
+      invalidCount,
+      eligibleCount: eligibleRows.length,
+      totalExpandedDates,
+      preview: preview.map(({ dates: _dates, ...rest }) => rest)
+    };
+  }
+
+  if (eligibleRows.length === 0) {
+    throw new CalendarServiceError(400, 'No valid calendar override rows found to import.', 'NO_VALID_ROWS');
+  }
+
+  const committedDates: string[] = [];
+  targetDb.exec('BEGIN IMMEDIATE;');
+  try {
+    const upsertStmt = buildOverrideUpsertStatement(targetDb);
+    for (const row of eligibleRows) {
+      const dates = row.dates || expandCivilDateRange(row.start_date, row.end_date, 90);
+      for (const d of dates) {
+        const yearId = resolveAcademicYearId(d, targetDb);
+        upsertStmt.run(
+          d,
+          yearId,
+          row.day_type,
+          row.title,
+          row.description,
+          row.is_school_day,
+          row.timetable_day_override,
+          userId,
+          userId
+        );
+        committedDates.push(d);
+      }
+    }
+    targetDb.exec('COMMIT;');
+  } catch (err) {
+    try {
+      targetDb.exec('ROLLBACK;');
+    } catch {}
+    throw err;
+  }
+
+  return {
+    success: true,
+    importedRows: eligibleRows.length,
+    savedCount: committedDates.length,
+    overwriteCount: overwriteExisting ? overwriteCount : 0,
+    duplicateCount,
+    invalidCount,
+    firstDate: committedDates[0] || null,
+    lastDate: committedDates[committedDates.length - 1] || null,
+    message: `Imported ${eligibleRows.length} override row(s) covering ${committedDates.length} calendar date(s).`
+  };
 }
 
 export function updateCalendarOverrideById(

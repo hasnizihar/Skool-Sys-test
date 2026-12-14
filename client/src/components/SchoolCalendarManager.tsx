@@ -9,9 +9,12 @@ import {
   Edit2,
   Trash2,
   RotateCcw,
+  Save,
   List,
   Grid,
-  AlertTriangle
+  AlertTriangle,
+  Upload,
+  Download
 } from 'lucide-react';
 import {
   Paper,
@@ -170,6 +173,7 @@ export const SchoolCalendarManager: React.FC = () => {
   });
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [isEditingCalendar, setIsEditingCalendar] = useState<boolean>(false);
 
   // List view filters
   const [listSearch, setListSearch] = useState<string>('');
@@ -183,6 +187,16 @@ export const SchoolCalendarManager: React.FC = () => {
   const [isRangeMode, setIsRangeMode] = useState<boolean>(false);
   const [deleteTarget, setDeleteTarget] = useState<CalendarOverrideRecord | null>(null);
   const [deleting, setDeleting] = useState<boolean>(false);
+
+  // Bulk CSV Import Modal state
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [csvText, setCsvText] = useState<string>('');
+  const [csvFileName, setCsvFileName] = useState<string>('');
+  const [overwriteExisting, setOverwriteExisting] = useState<boolean>(true);
+  const [importPreview, setImportPreview] = useState<any | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [previewingImport, setPreviewingImport] = useState<boolean>(false);
+  const [committingImport, setCommittingImport] = useState<boolean>(false);
 
   const overrideForm = useForm({
     mode: 'controlled',
@@ -253,6 +267,10 @@ export const SchoolCalendarManager: React.FC = () => {
 
   const openModalForDate = (dateStr: string) => {
     const existing = overrideByDate.get(dateStr);
+    if (!isEditingCalendar && !existing) {
+      toast.showInfo('Click "Edit" in the header to add or modify calendar overrides.');
+      return;
+    }
     if (existing) {
       setEditingRecord(existing);
       setIsRangeMode(false);
@@ -286,8 +304,15 @@ export const SchoolCalendarManager: React.FC = () => {
   };
 
   const openAddModal = () => {
+    setIsEditingCalendar(true);
     const defaultDate = `${selectedYear}-${pad2(selectedMonth)}-01`;
     openModalForDate(selectedYear === initialYear && selectedMonth === initialMonth ? todayStr : defaultDate);
+  };
+
+  const handleSaveCalendarChanges = async () => {
+    await loadCalendar();
+    setIsEditingCalendar(false);
+    toast.showSuccess('Yearly School Calendar changes saved.');
   };
 
   const handleDayTypeChange = (nextType: string | null) => {
@@ -346,6 +371,93 @@ export const SchoolCalendarManager: React.FC = () => {
       toast.showError(err.message || 'Failed to delete override.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const runCsvPreview = async (rawCsv: string, overwriteFlag: boolean) => {
+    if (!rawCsv.trim()) {
+      setImportPreview(null);
+      setImportError(null);
+      return;
+    }
+    try {
+      setPreviewingImport(true);
+      setImportError(null);
+      const preview = await api.importSchoolCalendarCsv({
+        csvData: rawCsv,
+        mode: 'preview',
+        overwriteExisting: overwriteFlag
+      });
+      setImportPreview(preview);
+    } catch (err: any) {
+      setImportPreview(null);
+      setImportError(err.message || 'Failed to parse calendar CSV preview.');
+    } finally {
+      setPreviewingImport(false);
+    }
+  };
+
+  const openImportModal = () => {
+    setCsvText('');
+    setCsvFileName('');
+    setOverwriteExisting(true);
+    setImportPreview(null);
+    setImportError(null);
+    setImportModalOpen(true);
+  };
+
+  const handleCsvFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const text = String(evt.target?.result || '');
+      setCsvText(text);
+      void runCsvPreview(text, overwriteExisting);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const templateContent = [
+      'start_date,end_date,day_type,title,description,is_school_day,timetable_day_override',
+      `${selectedYear}-01-15,,holiday,Thai Pongal Holiday,Public & School Holiday,0,`,
+      `${selectedYear}-08-10,${selectedYear}-08-14,exam_day,Term 2 Examinations,Morning exam sessions,1,`,
+      `${selectedYear}-09-12,,special_school_day,Saturday Makeup Classes,Follows Monday bell schedule,1,monday`,
+      `${selectedYear}-10-02,,other_override,Annual Sports Meet,Special event schedule,1,`
+    ].join('\n');
+    const blob = new Blob([`${templateContent}\n`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `kcc_calendar_overrides_${selectedYear}_template.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCommitCsvImport = async () => {
+    if (!csvText.trim()) return;
+    try {
+      setCommittingImport(true);
+      setImportError(null);
+      const res = await api.importSchoolCalendarCsv({
+        csvData: csvText,
+        mode: 'commit',
+        overwriteExisting
+      });
+      toast.showSuccess(res.message || `Imported ${res.savedCount || 0} calendar date(s).`);
+      setImportModalOpen(false);
+      await loadCalendar();
+    } catch (err: any) {
+      const msg = err.message || 'Failed to import calendar overrides.';
+      setImportError(msg);
+      toast.showError(msg);
+    } finally {
+      setCommittingImport(false);
     }
   };
 
@@ -499,9 +611,45 @@ export const SchoolCalendarManager: React.FC = () => {
               ]}
             />
 
-            <Button size="xs" color="blue" leftSection={<Plus size={14} />} onClick={openAddModal}>
-              Add Override
+            <Button
+              size="xs"
+              variant="default"
+              leftSection={<RotateCcw size={14} />}
+              onClick={() => void loadCalendar()}
+              disabled={loading}
+            >
+              Reload
             </Button>
+
+            {!isEditingCalendar ? (
+              <Button
+                size="xs"
+                color="blue"
+                leftSection={<Edit2 size={14} />}
+                onClick={() => setIsEditingCalendar(true)}
+                disabled={loading}
+              >
+                Edit
+              </Button>
+            ) : (
+              <>
+                <Button size="xs" variant="default" leftSection={<Upload size={14} />} onClick={openImportModal}>
+                  Bulk CSV
+                </Button>
+                <Button size="xs" variant="light" color="blue" leftSection={<Plus size={14} />} onClick={openAddModal}>
+                  Add Override
+                </Button>
+                <Button
+                  size="xs"
+                  color="blue"
+                  leftSection={<Save size={14} />}
+                  onClick={() => void handleSaveCalendarChanges()}
+                  disabled={loading}
+                >
+                  Save
+                </Button>
+              </>
+            )}
           </Group>
         </div>
 
@@ -689,7 +837,7 @@ export const SchoolCalendarManager: React.FC = () => {
                       </div>
                     ) : (
                       <div className="kcc-cal-month-meta" style={{ opacity: 0.55 }}>
-                        Click to override
+                        {isEditingCalendar ? 'Click to override' : isWeekend ? 'Standard weekend' : 'Regular schedule'}
                       </div>
                     )}
                   </button>
@@ -784,13 +932,23 @@ export const SchoolCalendarManager: React.FC = () => {
                     : 'No calendar entries match your active filters.'
                 }
                 action={
-                  <Button
-                    leftSection={<Plus size={16} />}
-                    size="sm"
-                    onClick={() => openAddModal()}
-                  >
-                    Add Calendar Override
-                  </Button>
+                  isEditingCalendar ? (
+                    <Button
+                      leftSection={<Plus size={16} />}
+                      size="sm"
+                      onClick={() => openAddModal()}
+                    >
+                      Add Calendar Override
+                    </Button>
+                  ) : (
+                    <Button
+                      leftSection={<Edit2 size={15} />}
+                      size="sm"
+                      onClick={() => setIsEditingCalendar(true)}
+                    >
+                      Edit Calendar
+                    </Button>
+                  )
                 }
               />
             ) : (
@@ -851,20 +1009,22 @@ export const SchoolCalendarManager: React.FC = () => {
                           </Table.Td>
                           <Table.Td>
                             <Group gap={6} justify="flex-end">
-                              <Tooltip label="Edit override">
+                              <Tooltip label={isEditingCalendar ? 'Edit override' : 'Click Edit above to modify'}>
                                 <ActionIcon
                                   variant="light"
                                   color="blue"
+                                  disabled={!isEditingCalendar}
                                   onClick={() => openModalForDate(item.calendar_date)}
                                   aria-label={`Edit ${item.title}`}
                                 >
                                   <Edit2 size={14} />
                                 </ActionIcon>
                               </Tooltip>
-                              <Tooltip label="Remove override (revert to regular format)">
+                              <Tooltip label={isEditingCalendar ? 'Remove override (revert to regular format)' : 'Click Edit above to modify'}>
                                 <ActionIcon
                                   variant="light"
                                   color="red"
+                                  disabled={!isEditingCalendar}
                                   onClick={() => setDeleteTarget(item)}
                                   aria-label={`Delete ${item.title}`}
                                 >
@@ -934,6 +1094,7 @@ export const SchoolCalendarManager: React.FC = () => {
             <Select
               label="Day Category"
               required
+              disabled={!isEditingCalendar}
               value={overrideForm.values.day_type}
               onChange={handleDayTypeChange}
               data={[
@@ -948,6 +1109,7 @@ export const SchoolCalendarManager: React.FC = () => {
             <TextInput
               label="Event / Override Title"
               required
+              disabled={!isEditingCalendar}
               placeholder="e.g., Thai Pongal Holiday, Term 2 Exam, Saturday Makeup Classes"
               {...overrideForm.getInputProps('title')}
             />
@@ -955,6 +1117,7 @@ export const SchoolCalendarManager: React.FC = () => {
             <Textarea
               label="Description / Notes (Optional)"
               rows={2}
+              disabled={!isEditingCalendar}
               placeholder="Any schedule notes, exam grade scope, or administrative remarks..."
               {...overrideForm.getInputProps('description')}
             />
@@ -963,6 +1126,7 @@ export const SchoolCalendarManager: React.FC = () => {
               <Stack gap="xs">
                 <Switch
                   label="School Open on this date (Active classes, attendance & classroom monitoring)"
+                  disabled={!isEditingCalendar}
                   checked={overrideForm.values.is_school_day}
                   onChange={(e) => overrideForm.setFieldValue('is_school_day', e.currentTarget.checked)}
                 />
@@ -971,6 +1135,7 @@ export const SchoolCalendarManager: React.FC = () => {
                   <Select
                     label="Bell Timetable Format to Follow"
                     description="Useful when a Special Saturday follows Monday's or Friday's period timings"
+                    disabled={!isEditingCalendar}
                     data={TIMETABLE_DAY_OPTIONS}
                     value={overrideForm.values.timetable_day_override}
                     onChange={(val) => overrideForm.setFieldValue('timetable_day_override', val || '')}
@@ -985,11 +1150,19 @@ export const SchoolCalendarManager: React.FC = () => {
                     </Text>
                   </Alert>
                 )}
+
+                {overrideForm.values.is_school_day && overrideForm.values.day_type === 'exam_day' && (
+                  <Alert color="indigo" variant="light" p="xs">
+                    <Text size="xs">
+                      During Exam Days, student attendance roll-call stays open while classroom teaching status walkthroughs are automatically paused.
+                    </Text>
+                  </Alert>
+                )}
               </Stack>
             </Paper>
 
             <Group justify="space-between" mt="sm">
-              {editingRecord ? (
+              {isEditingCalendar && editingRecord ? (
                 <Button
                   type="button"
                   variant="light"
@@ -1005,11 +1178,22 @@ export const SchoolCalendarManager: React.FC = () => {
 
               <Group gap="xs">
                 <Button type="button" variant="default" onClick={() => setModalOpen(false)}>
-                  Cancel
+                  {isEditingCalendar ? 'Cancel' : 'Close'}
                 </Button>
-                <Button type="submit" color="blue" loading={saving}>
-                  {editingRecord ? 'Update Override' : isRangeMode ? 'Save Date Range' : 'Save Override'}
-                </Button>
+                {isEditingCalendar ? (
+                  <Button type="submit" color="blue" loading={saving}>
+                    {editingRecord ? 'Update Override' : isRangeMode ? 'Save Date Range' : 'Save Override'}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    color="blue"
+                    leftSection={<Edit2 size={14} />}
+                    onClick={() => setIsEditingCalendar(true)}
+                  >
+                    Enable Editing
+                  </Button>
+                )}
               </Group>
             </Group>
           </Stack>
@@ -1031,6 +1215,232 @@ export const SchoolCalendarManager: React.FC = () => {
         loading={deleting}
         icon={<AlertTriangle size={18} color="#d97706" />}
       />
+
+      {/* ================================================================ */}
+      {/* BULK CSV IMPORT MODAL                                            */}
+      {/* ================================================================ */}
+      <Modal
+        opened={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        title={
+          <Group gap="xs">
+            <Upload size={18} color="#2563eb" />
+            <Text fw={700} size="md">
+              Bulk CSV Import — Calendar Overrides
+            </Text>
+          </Group>
+        }
+        size="xl"
+        centered
+      >
+        <Stack gap="md">
+          <Paper withBorder p="sm" radius="md" bg="var(--bg-subtle, #f8fafc)">
+            <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+              <div>
+                <Text size="sm" fw={600}>
+                  Download Sample CSV Template
+                </Text>
+                <Text size="xs" c="dimmed">
+                  Columns: <code>start_date</code> (YYYY-MM-DD), <code>end_date</code> (optional range), <code>day_type</code>, <code>title</code>, <code>description</code>, <code>is_school_day</code> (1/0), <code>timetable_day_override</code>
+                </Text>
+              </div>
+              <Button
+                type="button"
+                variant="default"
+                size="xs"
+                leftSection={<Download size={14} />}
+                onClick={handleDownloadCsvTemplate}
+              >
+                Download Template
+              </Button>
+            </Group>
+          </Paper>
+
+          <Paper
+            withBorder
+            p="md"
+            radius="md"
+            style={{ borderStyle: 'dashed', textAlign: 'center', background: 'var(--bg-surface, #fff)' }}
+          >
+            <input
+              id="calendarCsvUpload"
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleCsvFileUpload}
+              style={{ display: 'none' }}
+            />
+            <label
+              htmlFor="calendarCsvUpload"
+              style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}
+            >
+              <Upload size={24} color="#2563eb" />
+              <Text size="sm" fw={600}>
+                {csvFileName ? `Selected: ${csvFileName}` : 'Click to choose a CSV file'}
+              </Text>
+              <Text size="xs" c="dimmed">
+                Supports holidays, exam_day ranges, special_school_day Saturdays, and other_override dates (max 500 rows / 366 dates).
+              </Text>
+            </label>
+          </Paper>
+
+          <Textarea
+            label="CSV Content (upload a file above or paste rows directly)"
+            placeholder={'start_date,end_date,day_type,title,description,is_school_day,timetable_day_override\n2026-05-01,,holiday,May Day Holiday,Public holiday,0,'}
+            minRows={4}
+            maxRows={6}
+            value={csvText}
+            onChange={(e) => {
+              setCsvText(e.currentTarget.value);
+              setImportPreview(null);
+            }}
+            styles={{ input: { fontFamily: 'monospace', fontSize: '0.78rem' } }}
+          />
+
+          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+            <Switch
+              label="Replace existing overrides on matching calendar dates"
+              size="xs"
+              checked={overwriteExisting}
+              onChange={(e) => {
+                const next = e.currentTarget.checked;
+                setOverwriteExisting(next);
+                if (csvText.trim()) {
+                  void runCsvPreview(csvText, next);
+                }
+              }}
+            />
+            <Button
+              type="button"
+              size="xs"
+              variant="light"
+              loading={previewingImport}
+              disabled={!csvText.trim()}
+              onClick={() => runCsvPreview(csvText, overwriteExisting)}
+            >
+              Validate &amp; Preview CSV
+            </Button>
+          </Group>
+
+          {importError && (
+            <Alert color="red" icon={<AlertTriangle size={16} />} radius="md">
+              <Text size="xs" fw={600}>
+                {importError}
+              </Text>
+            </Alert>
+          )}
+
+          {importPreview && (
+            <Stack gap="xs">
+              <Group gap="xs" wrap="wrap">
+                <Badge variant="light" color="gray" size="sm">
+                  Total Rows: {importPreview.totalRows}
+                </Badge>
+                <Badge variant="light" color="blue" size="sm">
+                  Expanded Dates: {importPreview.totalExpandedDates}
+                </Badge>
+                <Badge variant="light" color="teal" size="sm">
+                  New: {importPreview.validCount}
+                </Badge>
+                {importPreview.overwriteCount > 0 && (
+                  <Badge variant="light" color="orange" size="sm">
+                    Replace Existing: {importPreview.overwriteCount}
+                  </Badge>
+                )}
+                {importPreview.duplicateCount > 0 && (
+                  <Badge variant="light" color="yellow" size="sm">
+                    Skipped Duplicate: {importPreview.duplicateCount}
+                  </Badge>
+                )}
+                {importPreview.invalidCount > 0 && (
+                  <Badge variant="light" color="red" size="sm">
+                    Invalid: {importPreview.invalidCount}
+                  </Badge>
+                )}
+              </Group>
+
+              <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid var(--border-color, #e2e8f0)', borderRadius: 8 }}>
+                <Table striped highlightOnHover verticalSpacing="xs" style={{ fontSize: '0.8rem' }}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>#</Table.Th>
+                      <Table.Th>Date / Range</Table.Th>
+                      <Table.Th>Category</Table.Th>
+                      <Table.Th>Title</Table.Th>
+                      <Table.Th>Format</Table.Th>
+                      <Table.Th>Status</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {(importPreview.preview || []).map((r: any) => {
+                      const meta = DAY_TYPE_META[r.day_type as CalendarDayType];
+                      const statusColor =
+                        r.status === 'valid'
+                          ? 'teal'
+                          : r.status === 'overwrite'
+                            ? 'orange'
+                            : r.status === 'duplicate'
+                              ? 'yellow'
+                              : 'red';
+                      return (
+                        <Table.Tr key={r.rowNumber}>
+                          <Table.Td>{r.rowNumber}</Table.Td>
+                          <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                            <Text size="xs" fw={600}>
+                              {r.start_date || '—'}
+                              {r.end_date && r.end_date !== r.start_date ? ` → ${r.end_date} (${r.dayCount}d)` : ''}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td>
+                            <Badge size="xs" variant="light" color={meta ? meta.mantineColor : 'gray'}>
+                              {meta ? meta.shortLabel : r.day_type}
+                            </Badge>
+                          </Table.Td>
+                          <Table.Td>
+                            <Text size="xs" fw={600}>
+                              {r.title || '—'}
+                            </Text>
+                            {r.error && (
+                              <Text size="xs" c={r.status === 'invalid' ? 'red' : 'dimmed'}>
+                                {r.error}
+                              </Text>
+                            )}
+                          </Table.Td>
+                          <Table.Td>
+                            <Text size="xs" c="dimmed">
+                              {r.is_school_day ? 'Open' : 'Closed'}
+                              {r.is_school_day && r.timetable_day_override ? ` (${r.timetable_day_override})` : ''}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td>
+                            <Badge size="xs" variant="filled" color={statusColor}>
+                              {r.status}
+                            </Badge>
+                          </Table.Td>
+                        </Table.Tr>
+                      );
+                    })}
+                  </Table.Tbody>
+                </Table>
+              </div>
+            </Stack>
+          )}
+
+          <Group justify="flex-end" gap="xs" mt="xs">
+            <Button type="button" variant="default" onClick={() => setImportModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              color="blue"
+              loading={committingImport}
+              disabled={!importPreview || importPreview.eligibleCount === 0 || previewingImport}
+              onClick={handleCommitCsvImport}
+            >
+              Import {importPreview?.eligibleCount || 0} Override(s)
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </Paper>
   );
 };

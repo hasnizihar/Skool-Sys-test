@@ -4,6 +4,7 @@ import {
   Users,
   CalendarCheck,
   Activity,
+  FileSpreadsheet,
   Menu
 } from 'lucide-react';
 import './mobileBottomNav.css';
@@ -61,15 +62,27 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         <span>Register</span>
       </button>
 
-      <button
-        type="button"
-        className={`mobile-nav-btn ${isStatusActive ? 'active' : ''}`}
-        onClick={() => onNavigate(statusTarget)}
-        aria-current={isStatusActive ? 'page' : undefined}
-      >
-        <Activity size={20} aria-hidden="true" />
-        <span>Live Status</span>
-      </button>
+      {isSectionHead ? (
+        <button
+          type="button"
+          className={`mobile-nav-btn ${isStatusActive ? 'active' : ''}`}
+          onClick={() => onNavigate(statusTarget)}
+          aria-current={isStatusActive ? 'page' : undefined}
+        >
+          <Activity size={20} aria-hidden="true" />
+          <span>Live Status</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={`mobile-nav-btn ${currentTab === 'attendance-reports' ? 'active' : ''}`}
+          onClick={() => onNavigate('attendance-reports')}
+          aria-current={currentTab === 'attendance-reports' ? 'page' : undefined}
+        >
+          <FileSpreadsheet size={20} aria-hidden="true" />
+          <span>Reports</span>
+        </button>
+      )}
 
       <button
         type="button"

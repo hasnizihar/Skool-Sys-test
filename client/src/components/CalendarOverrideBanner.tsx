@@ -56,6 +56,11 @@ export const CalendarOverrideBanner: React.FC<CalendarOverrideBannerProps> = ({
       mode === 'report'
         ? 'School is marked closed on this date in the Yearly School Calendar.'
         : 'School is marked closed on this date in the Yearly School Calendar. Roll-call remains available if a makeup or special session is recorded.';
+  } else if (dayType === 'exam_day') {
+    message =
+      mode === 'report'
+        ? `Exam Day schedule.${timetableNote}`
+        : `School is open today for exam sessions. Student attendance roll-call is active, while classroom status tracking is paused during exams.${timetableNote}`;
   } else {
     message =
       mode === 'report'

@@ -22,7 +22,6 @@ const UserProfile = lazy(() => import('./pages/UserProfile').then((m) => ({ defa
 const AuditLogs = lazy(() => import('./pages/AuditLogs').then((m) => ({ default: m.AuditLogs })));
 const ClassroomStatusMonitoring = lazy(() => import('./pages/ClassroomStatusMonitoring').then((m) => ({ default: m.ClassroomStatusMonitoring })));
 const MobileClassroomStatus = lazy(() => import('./pages/MobileClassroomStatus').then((m) => ({ default: m.MobileClassroomStatus })));
-const MobileSequentialAttendance = lazy(() => import('./pages/MobileSequentialAttendance').then((m) => ({ default: m.MobileSequentialAttendance })));
 const Teachers = lazy(() => import('./pages/Teachers').then((m) => ({ default: m.Teachers })));
 
 const VALID_TABS = [
@@ -275,13 +274,13 @@ export function App() {
               />
             )}
             {(currentTab === 'staff' || currentTab === 'teachers') && (
-              isUserAdmin(user) ? (
+              (isUserAdmin(user) || isUserSectionHead(user)) ? (
                 <Teachers user={user} onNavigate={handleNavigate} />
               ) : (
                 <PageContainer>
                   <ErrorState
-                    title="Administrative Access Required"
-                    message="The comprehensive Staff Directory is restricted to authorized school administrators."
+                    title="Access Restricted"
+                    message="The Staff Directory is restricted to school administrators and sectional heads."
                     onRetry={() => handleNavigate('dashboard')}
                     retryLabel="Return to Dashboard"
                   />
@@ -304,23 +303,37 @@ export function App() {
             )}
             {currentTab === 'attendance' && (
               <Attendance
+                key="attendance"
                 user={user}
                 onNavigate={handleNavigate}
                 registerNavGuard={(guard) => { navGuardRef.current = guard; }}
               />
             )}
             {currentTab === 'mobile-attendance' && (
-              <MobileSequentialAttendance
+              <Attendance
+                key="mobile-attendance"
                 user={user}
+                initialDisplayMode="card"
                 onNavigate={handleNavigate}
                 registerNavGuard={(guard) => { navGuardRef.current = guard; }}
               />
             )}
             {currentTab === 'attendance-reports' && (
-              <AttendanceReports />
+              <AttendanceReports user={user} />
             )}
             {currentTab === 'classroom-status' && (
-              <ClassroomStatusMonitoring user={user} onNavigate={handleNavigate} />
+              (isUserAdmin(user) || isUserSectionHead(user)) ? (
+                <ClassroomStatusMonitoring user={user} onNavigate={handleNavigate} />
+              ) : (
+                <PageContainer>
+                  <ErrorState
+                    title="Access Restricted"
+                    message="Classroom Status Monitoring is restricted to Sectional Heads and School Administrators."
+                    onRetry={() => handleNavigate('dashboard')}
+                    retryLabel="Return to Dashboard"
+                  />
+                </PageContainer>
+              )
             )}
             {currentTab === 'mobile-classroom-status' && (
               isUserSectionHead(user) ? (

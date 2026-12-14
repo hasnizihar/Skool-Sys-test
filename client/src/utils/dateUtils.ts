@@ -84,7 +84,8 @@ export function getNextPeriodCountdown(
     !context?.configured ||
     context?.state === 'weekend' ||
     context?.state === 'after_school' ||
-    context?.state === 'holiday'
+    context?.state === 'holiday' ||
+    context?.state === 'exam_day'
   ) {
     return null;
   }

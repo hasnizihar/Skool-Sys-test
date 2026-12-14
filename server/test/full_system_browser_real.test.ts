@@ -191,6 +191,7 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
 
     await page.locator('.nav-item').filter({ hasText: 'School Settings' }).click();
     await page.locator('[role="tab"]').filter({ hasText: 'Yearly School Calendar' }).click();
+    await page.locator('button:has-text("Edit")').first().click();
     await page.locator('button:has-text("Add Override")').waitFor({ state: 'visible', timeout: 8000 });
 
     const { todayStr } = getColomboWeekdayAndDate();
@@ -233,10 +234,68 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
     // Revert the holiday override via ConfirmModal
     await page.locator('.nav-item').filter({ hasText: 'School Settings' }).click();
     await page.locator('[role="tab"]').filter({ hasText: 'Yearly School Calendar' }).click();
+    await page.locator('button:has-text("Edit")').first().click();
     await page.locator('label:has-text("List (1)")').click();
     await page.locator('button[aria-label="Delete Annual Sports Meet Holiday"]').click();
     await page.locator('button:has-text("Remove Override")').click();
     await page.waitForSelector('text=Holiday (0)', { timeout: 8000 });
+
+    // Verify Bulk CSV Import modal preview & atomic commit
+    await page.locator('button:has-text("Bulk CSV")').click();
+    const importDialog = page.locator('[role="dialog"]').last();
+    await importDialog.getByText('Bulk CSV Import', { exact: false }).waitFor({ state: 'visible', timeout: 6000 });
+    await importDialog.locator('textarea').fill([
+      'start_date,end_date,day_type,title,description,is_school_day,timetable_day_override',
+      '2026-11-12,,holiday,Deepavali School Holiday,Public holiday,0,',
+      '2026-11-16,2026-11-17,exam_day,Year-End Exam Prep,Revision sessions,1,'
+    ].join('\n'));
+    await importDialog.locator('button:has-text("Validate & Preview CSV")').click();
+    await importDialog.getByText('New: 2', { exact: false }).waitFor({ state: 'visible', timeout: 6000 });
+    await importDialog.getByText('Expanded Dates: 3', { exact: false }).waitFor({ state: 'visible', timeout: 6000 });
+    await importDialog.locator('button:has-text("Import 2 Override(s)")').click();
+
+    await page.waitForSelector('text=Holiday (1)', { timeout: 8000 });
+    await page.waitForSelector('text=Exam Day (2)', { timeout: 8000 });
+    await page.waitForSelector('td:has-text("Deepavali School Holiday")', { timeout: 6000 });
+    await page.waitForSelector('td:has-text("Year-End Exam Prep")', { timeout: 6000 });
+
+    // Also add today as an Exam Day via Bulk CSV and confirm Classroom Status shows Exam Day paused while Attendance shows open roll-call alert
+    await page.locator('button:has-text("Bulk CSV")').click();
+    const examDialog = page.locator('[role="dialog"]').last();
+    await examDialog.getByText('Bulk CSV Import', { exact: false }).waitFor({ state: 'visible', timeout: 6000 });
+    await examDialog.locator('textarea').fill([
+      'start_date,end_date,day_type,title,description,is_school_day,timetable_day_override',
+      `${todayStr},,exam_day,Mid-Term Written Exams,Attendance open; walkthrough paused,1,`
+    ].join('\n'));
+    await examDialog.locator('button:has-text("Validate & Preview CSV")').click();
+    await examDialog.locator('button:has-text("Import 1 Override(s)")').click();
+    await page.waitForSelector('td:has-text("Mid-Term Written Exams")', { timeout: 6000 });
+    await page.locator('button:has-text("Save")').first().click();
+    await page.locator('button:has-text("Edit")').first().waitFor({ state: 'visible', timeout: 6000 });
+
+    await page.locator('.nav-item').filter({ hasText: 'Classroom Status' }).click();
+    await page.waitForSelector('text=Exam Day: Mid-Term Written Exams', { timeout: 8000 });
+    await page.waitForSelector('text=Exam Day (Paused)', { timeout: 6000 });
+
+    // Navigate to Past Date and test Bulk CSV Export
+    await page.locator('button[aria-label="Previous day"]').click();
+    await page.waitForSelector('text=Past Record', { timeout: 6000 });
+    await page.locator('button:has-text("Export CSV")').click();
+    const exportDialog = page.locator('[role="dialog"]').last();
+    await exportDialog.getByText('Export Classroom Status (CSV)', { exact: true }).waitFor({ state: 'visible', timeout: 6000 });
+    await exportDialog.getByText('Bulk Date Range (Max 31 Days)', { exact: true }).click();
+    await exportDialog.locator('button:has-text("Last 7 Days")').click();
+    const [exportRes] = await Promise.all([
+      page.waitForResponse((res) => res.url().includes('/api/classroom-status/export') && res.status() === 200),
+      exportDialog.locator('button:has-text("Download CSV")').click()
+    ]);
+    assert.match(exportRes.headers()['content-type'] || '', /text\/csv/i);
+    await page.locator('.csm-date-nav button:has-text("Today")').click();
+    await page.waitForSelector('text=Exam Day (Paused)', { timeout: 6000 });
+
+    await page.locator('.nav-item').filter({ hasText: 'Attendance' }).first().click();
+    await page.waitForSelector('text=Exam Day: Mid-Term Written Exams', { timeout: 8000 });
+    await page.waitForSelector('text=Student attendance roll-call is active', { timeout: 6000 });
   });
 
   it('2. Teacher updates Staff Metadata, Meta Dates, Login Email, and Password via Sidebar & Profile Page', async () => {
@@ -253,7 +312,7 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
     // Confirm top-right navbar no longer duplicates the profile trigger and open Profile via Sidebar
     assert.equal(await page.locator('.navbar-profile-btn').count(), 0);
     await page.locator('.nav-item').filter({ hasText: 'My Profile' }).click();
-    await page.waitForSelector('text=Account & Staff Meta Dates', { timeout: 8000 });
+    await page.waitForSelector('text=Account Created', { timeout: 8000 });
 
     const pageText = await page.textContent('.app-container');
     assert.ok(pageText?.includes('Account Created'));
@@ -261,27 +320,21 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
     assert.ok(pageText?.includes('Password Changed'));
     assert.ok(pageText?.includes('Email Updated'));
 
-    // Save extended staff metadata & institutional dates
-    await page.getByPlaceholder('e.g. Senior Teacher (SLTS 2-I)').fill('SLTS Class 2-I Senior Teacher');
-    await page.getByPlaceholder('e.g. B.Sc. (Hons) Mathematics, PGDE').fill('B.A. English, PGDE');
-    await page.getByLabel('School Joining / Appointment Date').fill('2020-01-15');
-    await page.getByLabel('Date of Birth').fill('1990-04-12');
-    await page.getByPlaceholder('e.g. Spouse / Guardian Name').fill('Mr. K. Perera');
-    await page.getByPlaceholder('+94 71 000 0000').fill('+94 77 888 9999');
-    await page.getByPlaceholder('Street, town / division, district').fill('18 Beach Road, Kattankudy');
+    // Save core contact & role description fields
+    await page.getByPlaceholder('+94 77 000 0000').fill('+94 77 888 9999');
+    await page.getByPlaceholder('e.g. Grade 8-A Class Teacher & Debate Society In-Charge').fill('English Homeroom Teacher');
 
-    await page.locator('button:has-text("Save Profile & Metadata")').click();
-    await page.waitForSelector('text=Personal profile and staff metadata saved.', { timeout: 8000 });
+    await page.locator('button:has-text("Save Profile")').click();
+    await page.waitForSelector('text=Profile updated successfully.', { timeout: 8000 });
 
     // Reload browser page and verify persisted fields
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('text=Account & Staff Meta Dates', { timeout: 8000 });
-    assert.equal(await page.getByPlaceholder('e.g. Senior Teacher (SLTS 2-I)').inputValue(), 'SLTS Class 2-I Senior Teacher');
-    assert.equal(await page.getByLabel('School Joining / Appointment Date').inputValue(), '2020-01-15');
+    await page.waitForSelector('text=Account Created', { timeout: 8000 });
+    assert.equal(await page.getByPlaceholder('+94 77 000 0000').inputValue(), '+94 77 888 9999');
 
-    // Verify real class & subject assignments on Assignments & History tab
-    await page.locator('[role="tab"]').filter({ hasText: 'Assignments & History' }).click();
-    const assignmentsPanel = page.getByRole('tabpanel', { name: 'Assignments & History' });
+    // Verify real class & subject assignments on Assignments & Past Activity tab
+    await page.locator('[role="tab"]').filter({ hasText: 'Assignments & Past Activity' }).click();
+    const assignmentsPanel = page.getByRole('tabpanel', { name: 'Assignments & Past Activity' });
     await assignmentsPanel.getByText('Grade 8-A').first().waitFor({ state: 'visible', timeout: 6000 });
     assert.ok((await assignmentsPanel.innerText()).toUpperCase().includes('ENGLISH'));
 
@@ -310,8 +363,8 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
 
     // Check personal security & account activity log via Sidebar footer profile snippet
     await page.locator('.user-snippet').click();
-    await page.locator('[role="tab"]').filter({ hasText: 'Session & Activity Log' }).click();
-    await page.waitForSelector('text=Recent Account & Security Activity', { timeout: 6000 });
+    await page.locator('[role="tab"]').filter({ hasText: 'Assignments & Past Activity' }).click();
+    await page.waitForSelector('text=Past Activity', { timeout: 6000 });
     const logText = await page.textContent('.app-container');
     assert.ok(logText?.includes('Email Changed'));
     assert.ok(logText?.includes('Password Changed'));
@@ -332,14 +385,15 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
     const nimaliRow = page.locator('tr').filter({ hasText: 'Nimali' }).first();
     await nimaliRow.locator('td').last().locator('button').first().click();
 
-    const viewModal = page.locator('[role="dialog"]').last();
-    await viewModal.waitFor({ state: 'visible', timeout: 6000 });
-    const modalText = await viewModal.innerText();
-    assert.ok(modalText.includes('SLTS Class 2-I Senior Teacher'));
-    assert.ok(modalText.includes('2020-01-15'));
-    assert.ok(modalText.includes('B.A. English, PGDE'));
-    assert.ok(modalText.includes('nimali.updated@skoolsys.edu'));
-    await viewModal.locator('button:has-text("Close")').click();
+    await page.waitForSelector('text=Staff Profile & Access Record', { timeout: 6000 });
+    const profilePageText = await page.locator('.teachers-page').innerText();
+    assert.ok(profilePageText.includes('nimali.updated@skoolsys.edu'));
+    assert.ok(profilePageText.includes('Full Name'));
+    assert.ok(profilePageText.includes('Staff ID'));
+    assert.ok(profilePageText.includes('Login Details'));
+    assert.ok(profilePageText.includes('Past Activity'));
+    await page.locator('button:has-text("Back to Staff Directory")').click();
+    await page.waitForSelector('table', { timeout: 6000 });
 
     // Verify Mobile Viewport (375x812) drawer & bottom nav to My Profile
     await page.setViewportSize({ width: 375, height: 812 });
@@ -347,7 +401,7 @@ describe('Full-System Playwright E2E Suite (Calendar, Staff Profile, Security & 
     await page.locator('.mobile-bottom-nav button:has-text("More")').click();
     await page.waitForSelector('.sidebar.open', { timeout: 6000 });
     await page.locator('.sidebar.open .nav-item').filter({ hasText: 'My Profile' }).click();
-    await page.waitForSelector('text=Account & Staff Meta Dates', { timeout: 8000 });
+    await page.waitForSelector('text=Account Created', { timeout: 8000 });
 
     const hasHorizontalOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 4

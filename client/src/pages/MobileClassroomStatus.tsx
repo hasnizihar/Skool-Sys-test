@@ -261,6 +261,11 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
         <Clock size={13} aria-hidden="true" />
         <span>Before School</span>
       </span>
+    ) : context?.state === 'exam_day' ? (
+      <span className="mcs-period-badge muted">
+        <CalendarDays size={13} aria-hidden="true" />
+        <span>Exam Day (Paused)</span>
+      </span>
     ) : context?.state === 'holiday' ? (
       <span className="mcs-period-badge muted">
         <CalendarDays size={13} aria-hidden="true" />
@@ -329,9 +334,11 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
           {title}
         </Text>
         <Text size="xs" fw={500}>
-          {override.isSchoolDay
-            ? `School is open today under a calendar override.${timetableNote}`
-            : 'School is marked closed today in the Yearly School Calendar. Walkthrough recording is closed.'}
+          {override.dayType === 'exam_day'
+            ? 'Student attendance is active today, while classroom walkthrough status tracking is paused during exams.'
+            : override.isSchoolDay
+              ? `School is open today under a calendar override.${timetableNote}`
+              : 'School is marked closed today in the Yearly School Calendar. Walkthrough recording is closed.'}
           {override.description ? ` ${override.description}` : ''}
         </Text>
       </Alert>
@@ -340,7 +347,7 @@ export const MobileClassroomStatus: React.FC<Props> = ({ user, onNavigate }) => 
 
   const renderPeriodNotice = () => {
     if (isTeachingPeriodActive) return null;
-    if (context?.state === 'holiday' && context?.calendarOverride) return null;
+    if ((context?.state === 'holiday' || context?.state === 'exam_day') && context?.calendarOverride) return null;
 
     let icon = <Clock size={18} />;
     let color = 'gray';

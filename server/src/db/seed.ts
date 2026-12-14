@@ -256,7 +256,7 @@ export function runSeed(options?: { bypassInit?: boolean; targetDbPath?: string;
     profileStmt.run(sectionHeadSeniorUser.id, 'STF-004', '+94 77 100 0004', 'Sectional Head — Senior & Collegiate (Grades 10–13)');
     profileStmt.run(itAdminUser.id, 'STF-005', '+94 77 100 0005', 'School Systems & Data Operations Administrator');
     profileStmt.run(teacherNimali.id, 'STF-006', '+94 77 201 0006', 'Grade 8-A Class Teacher & English / Arts');
-    profileStmt.run(teacherSamantha.id, 'STF-007', '+94 77 201 0007', 'Mathematics & History Teacher');
+    profileStmt.run(teacherSamantha.id, 'STF-007', '+94 77 201 0007', 'Grade 8-B & 9-A Class Teacher');
     profileStmt.run(teacherPriya.id, 'STF-008', '+94 77 201 0008', 'Science & ICT Teacher');
     profileStmt.run(teacherFathima.id, 'STF-009', '+94 77 201 0009', 'Grade 6-A Class Teacher & Tamil Language');
     profileStmt.run(teacherMansoor.id, 'STF-010', '+94 77 201 0010', 'Commerce & Grade 11-A / 12-Com Class Teacher');

@@ -58,6 +58,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
     submittedClassesCount: number;
     unsubmittedClassesCount: number;
     staffCount: number;
+    pendingRegistrationsCount: number;
   }>({
     totalStudents: 0,
     classesCount: 0,
@@ -68,7 +69,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
     excusedCount: 0,
     submittedClassesCount: 0,
     unsubmittedClassesCount: 0,
-    staffCount: 0
+    staffCount: 0,
+    pendingRegistrationsCount: 0
   });
 
   const [classesList, setClassesList] = useState<any[]>([]);
@@ -157,6 +159,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
       const totalClassCount = summaryRes?.stats?.totalClasses ?? classes.length;
       const unsubmittedCount = Math.max(0, totalClassCount - recordedClasses);
 
+      let pendingRegistrationsCount = Number(summaryRes?.stats?.pendingRegistrationsCount ?? 0);
+      if (isUserAdmin(user) && summaryRes?.stats?.pendingRegistrationsCount === undefined) {
+        try {
+          const regRes = await api.getRegistrations('pending_verification');
+          pendingRegistrationsCount = (regRes?.registrations || []).length;
+        } catch {
+          pendingRegistrationsCount = 0;
+        }
+      }
+
       setStats({
         totalStudents: totalEnrolled,
         classesCount: totalClassCount,
@@ -167,7 +179,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
         excusedCount: totalExcused,
         submittedClassesCount: recordedClasses,
         unsubmittedClassesCount: unsubmittedCount,
-        staffCount: facultyCount
+        staffCount: facultyCount,
+        pendingRegistrationsCount
       });
 
       // Recent audit activity logs
@@ -332,6 +345,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
       };
     }
 
+    if (ctx?.state === 'exam_day') {
+      const override = ctx.calendarOverride;
+      return {
+        statusBadge: 'Exam Day',
+        badgeColor: 'neutral',
+        headline: override?.title || 'Examinations Active',
+        meta: 'Student attendance open • Classroom status monitoring paused',
+        isActivePeriod: false,
+        isConfigured: true
+      };
+    }
+
     if (!ctx || !ctx.configured) {
       return {
         statusBadge: 'Setup Required',
@@ -416,7 +441,23 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
       onAction?: () => void;
     }> = [];
 
-    // 1. Unsubmitted attendance registers
+    // 1. Pending Staff Registration Requests (Admin / Super Admin)
+    if (isUserAdmin(user) && stats.pendingRegistrationsCount > 0) {
+      const pendingCount = stats.pendingRegistrationsCount;
+      items.push({
+        id: 'pending-staff-registrations',
+        title: `${pendingCount} Staff Registration Request${pendingCount === 1 ? '' : 's'} Pending Verification`,
+        description: `${pendingCount} newly registered staff account${pendingCount === 1 ? ' requires' : 's require'} administrator approval and role assignment before signing in.`,
+        type: 'warning',
+        actionLabel: 'Review Requests',
+        onAction: () => {
+          sessionStorage.setItem('skoolsys_admin_focus_registrations', '1');
+          onNavigate('admin');
+        }
+      });
+    }
+
+    // 2. Unsubmitted attendance registers
     if (stats.unsubmittedClassesCount > 0) {
       items.push({
         id: 'unsubmitted-attendance',
@@ -466,7 +507,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
     }
 
     return items;
-  }, [stats, classroomOverview, classroomMonitoringState, syncSummary, onNavigate]);
+  }, [stats, classroomOverview, classroomMonitoringState, syncSummary, onNavigate, user]);
 
   // Human-readable formatting for recent audit activity
   const formattedLogs = useMemo(() => {
@@ -1174,15 +1215,33 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
                         <span className={`kcc-sub-badge ${hc.is_submitted ? 'completed' : 'pending'}`}>
                           {hc.is_submitted ? 'Attendance Finalized' : 'Roll-Call Pending'}
                         </span>
+                        {hc.attendance_rate !== null && hc.attendance_rate !== undefined && (
+                          <span className="kcc-sub-badge completed" style={{ marginLeft: 6 }}>
+                            {hc.present_count ?? 0} Present &middot; {hc.absent_count ?? 0} Absent ({hc.attendance_rate}%)
+                          </span>
+                        )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('mobile-attendance')}
-                      className={`btn ${hc.is_submitted ? 'btn-secondary' : 'btn-primary'} btn-sm`}
-                    >
-                      {hc.is_submitted ? 'View Register' : 'Start Roll-Call'}
-                    </button>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('attendance-reports')}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <FileSpreadsheet size={14} />
+                        <span>Attendance Report</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sessionStorage.setItem('skoolsys_target_attendance_class', String(hc.id));
+                          onNavigate('mobile-attendance');
+                        }}
+                        className={`btn ${hc.is_submitted ? 'btn-secondary' : 'btn-primary'} btn-sm`}
+                      >
+                        {hc.is_submitted ? 'View Register' : 'Start Roll-Call'}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1215,7 +1274,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, user }) => {
               <div className="kcc-teacher-actions-bar">
                 <button
                   type="button"
-                  onClick={() => onNavigate('mobile-attendance')}
+                  onClick={() => {
+                    if (teacherPrimaryClass?.classId) {
+                      sessionStorage.setItem('skoolsys_target_attendance_class', String(teacherPrimaryClass.classId));
+                    }
+                    onNavigate('mobile-attendance');
+                  }}
                   className="btn btn-primary btn-md"
                 >
                   <UserCheck size={16} />

@@ -14,6 +14,7 @@ import {
   listCalendarOverrides,
   getCalendarOverrideByDate,
   upsertCalendarOverride,
+  importCalendarOverridesCsv,
   updateCalendarOverrideById,
   deleteCalendarOverride,
   CalendarServiceError
@@ -261,6 +262,68 @@ router.post('/calendar', requireAuth, requireRole(['admin', 'super_admin']), (re
       return;
     }
     res.status(400).json({ error: err.message || 'Failed to save calendar override.' });
+  }
+});
+
+router.get('/calendar/template', requireAuth, requireRole(['admin', 'super_admin']), (_req, res) => {
+  const headers = [
+    'start_date',
+    'end_date',
+    'day_type',
+    'title',
+    'description',
+    'is_school_day',
+    'timetable_day_override'
+  ].join(',');
+  const sampleRows = [
+    '2026-01-15,,holiday,Thai Pongal Holiday,Public & School Holiday,0,',
+    '2026-08-10,2026-08-14,exam_day,Term 2 Examinations,Morning exam sessions,1,',
+    '2026-09-12,,special_school_day,Saturday Makeup Classes,Follows Monday bell schedule,1,monday',
+    '2026-10-02,,other_override,Annual Sports Meet,Special event schedule,1,'
+  ];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="kcc_calendar_overrides_template.csv"');
+  res.status(200).send(`${headers}\n${sampleRows.join('\n')}\n`);
+});
+
+router.post('/calendar/import', requireAuth, requireRole(['admin', 'super_admin']), (req, res) => {
+  try {
+    const { csvData, mode = 'preview', overwriteExisting = true } = req.body || {};
+    const result = importCalendarOverridesCsv(
+      csvData,
+      { mode: mode === 'commit' ? 'commit' : 'preview', overwriteExisting },
+      req.user!.id
+    );
+
+    if (mode === 'commit' && 'savedCount' in result) {
+      logAudit(
+        req.user!.id,
+        req.user!.username,
+        'CALENDAR_OVERRIDE_BULK_IMPORT',
+        'school_calendar_overrides',
+        null,
+        {
+          importedRows: result.importedRows,
+          savedCount: result.savedCount,
+          overwriteCount: result.overwriteCount,
+          duplicateCount: result.duplicateCount,
+          invalidCount: result.invalidCount,
+          firstDate: result.firstDate,
+          lastDate: result.lastDate
+        },
+        req.ip
+      );
+      res.status(201).json(result);
+      return;
+    }
+
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof CalendarServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(400).json({ error: err.message || 'Failed to import calendar overrides CSV.' });
   }
 });
 

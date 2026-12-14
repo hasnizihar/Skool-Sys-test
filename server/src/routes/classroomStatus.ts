@@ -3,6 +3,7 @@ import { db } from '../db/database.js';
 import { requireAuth, requireRole, canAccessSection, isAdminRole } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
 import { getColomboCivilDate, isValidCivilDate } from '../utils/dateUtils.js';
+import { formatCsvCell } from '../utils/csv.js';
 import {
   resolveActivePeriodContext,
   getTimetableConfig,
@@ -50,10 +51,28 @@ router.get('/overview', requireAuth, (req, res) => {
     const overridePeriod = period && !isNaN(Number(period)) ? Number(period) : undefined;
     const customTime = time ? String(time) : undefined;
 
-    const context = resolveActivePeriodContext(overrideDate, overridePeriod, customTime);
+    let context = resolveActivePeriodContext(overrideDate, overridePeriod, customTime);
+    const todayCivil = getColomboCivilDate();
+    if (
+      overrideDate &&
+      overrideDate < todayCivil &&
+      overridePeriod === undefined &&
+      !customTime &&
+      context.state !== 'holiday' &&
+      context.state !== 'weekend' &&
+      context.state !== 'exam_day' &&
+      context.state !== 'unconfigured' &&
+      !context.periodNumber
+    ) {
+      context = resolveActivePeriodContext(overrideDate, 1, customTime);
+    }
     const activeDate = context.schoolDate;
 
-    const isSchoolEnded = context.state === 'after_school' || context.state === 'weekend' || context.state === 'holiday';
+    const isSchoolEnded =
+      context.state === 'after_school' ||
+      context.state === 'weekend' ||
+      context.state === 'holiday' ||
+      context.state === 'exam_day';
 
     const liveCtx = overridePeriod !== undefined
       ? resolveActivePeriodContext(overrideDate, undefined, customTime)
@@ -267,18 +286,29 @@ router.post('/record', requireAuth, (req, res) => {
     return;
   }
 
+  const dateCtx = resolveActivePeriodContext(targetDate);
+  if (dateCtx.state === 'holiday' || dateCtx.state === 'exam_day') {
+    res.status(400).json({
+      error:
+        dateCtx.message ||
+        `Classroom status monitoring is closed on ${dateCtx.state === 'exam_day' ? 'Exam Days' : 'Holidays'}.`,
+      code: dateCtx.state === 'exam_day' ? 'EXAM_DAY_WALKTHROUGH_DISABLED' : 'HOLIDAY_WALKTHROUGH_DISABLED',
+      context: dateCtx
+    });
+    return;
+  }
+
   let targetPeriod = periodNumber ? Number(periodNumber) : null;
   if (!targetPeriod || isNaN(targetPeriod)) {
-    const activeCtx = resolveActivePeriodContext(targetDate);
-    if (!activeCtx.periodNumber || activeCtx.isBreak) {
+    if (!dateCtx.periodNumber || dateCtx.isBreak) {
       res.status(400).json({
-        error: activeCtx.message || 'No active teaching period currently in progress.',
+        error: dateCtx.message || 'No active teaching period currently in progress.',
         code: 'NO_ACTIVE_PERIOD',
-        context: activeCtx
+        context: dateCtx
       });
       return;
     }
-    targetPeriod = activeCtx.periodNumber;
+    targetPeriod = dateCtx.periodNumber;
   }
 
   // Enforce: ONLY teaching periods can have status recorded
@@ -520,6 +550,284 @@ router.get('/history', requireAuth, (req, res) => {
     res.json({ logs: parsedLogs });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to retrieve status history.' });
+  }
+});
+
+// ============================================================================
+// GET /api/classroom-status/export
+// Single-day or multi-day bulk CSV export of classroom teaching statuses
+// ============================================================================
+const STATUS_LABELS: Record<string, string> = {
+  teaching: 'Teaching',
+  not_teaching: 'Not Teaching',
+  other_activity: 'Other Activity'
+};
+
+function enumerateCivilDates(startDate: string, endDate: string): string[] {
+  const dates: string[] = [];
+  const cursor = new Date(`${startDate}T12:00:00Z`);
+  const limit = new Date(`${endDate}T12:00:00Z`);
+  while (cursor.getTime() <= limit.getTime()) {
+    dates.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return dates;
+}
+
+router.get('/export', requireAuth, (req, res) => {
+  const user = req.user!;
+  try {
+    const { date, startDate, endDate, period, sectionId } = req.query;
+
+    let rangeStart: string;
+    let rangeEnd: string;
+
+    if (startDate !== undefined || endDate !== undefined) {
+      const startStr = String(startDate || '');
+      const endStr = String(endDate || '');
+      if (!isValidCivilDate(startStr) || !isValidCivilDate(endStr)) {
+        res.status(400).json({ error: 'startDate and endDate must both be valid YYYY-MM-DD dates.' });
+        return;
+      }
+      if (startStr > endStr) {
+        res.status(400).json({ error: 'startDate must be on or before endDate.' });
+        return;
+      }
+      const diffDays = Math.round(
+        (Date.parse(`${endStr}T12:00:00Z`) - Date.parse(`${startStr}T12:00:00Z`)) / 86400000
+      );
+      if (diffDays > 30) {
+        res.status(400).json({ error: 'Bulk export range cannot exceed 31 days.' });
+        return;
+      }
+      rangeStart = startStr;
+      rangeEnd = endStr;
+    } else {
+      const targetDate = date !== undefined && String(date) !== '' ? String(date) : getColomboCivilDate();
+      if (!isValidCivilDate(targetDate)) {
+        res.status(400).json({ error: 'Invalid date parameter (expected YYYY-MM-DD).' });
+        return;
+      }
+      rangeStart = targetDate;
+      rangeEnd = targetDate;
+    }
+
+    let periodFilter: number | null = null;
+    if (period !== undefined && String(period) !== '' && String(period) !== 'all') {
+      const parsedPeriod = Number(period);
+      if (!Number.isInteger(parsedPeriod) || parsedPeriod < 1 || parsedPeriod > 9) {
+        res.status(400).json({ error: 'Invalid period parameter (expected 1-9 or all).' });
+        return;
+      }
+      periodFilter = parsedPeriod;
+    }
+
+    let sectionFilter: number | null = null;
+    if (sectionId !== undefined && String(sectionId) !== '' && String(sectionId) !== 'all') {
+      const parsedSection = Number(sectionId);
+      if (!Number.isInteger(parsedSection) || parsedSection <= 0) {
+        res.status(400).json({ error: 'Invalid sectionId parameter.' });
+        return;
+      }
+      if (!isAdminRole(user.role) && !canAccessSection(user, parsedSection)) {
+        res.status(403).json({ error: 'Access denied for this section.' });
+        return;
+      }
+      sectionFilter = parsedSection;
+    }
+
+    const allSections = db.prepare(`
+      SELECT id, name, grade_range
+      FROM sections
+      ORDER BY name ASC
+    `).all() as Array<{ id: number; name: string; grade_range: string | null }>;
+
+    if (sectionFilter !== null && !allSections.some((s) => s.id === sectionFilter)) {
+      res.status(404).json({ error: 'Section not found.' });
+      return;
+    }
+
+    const visibleSections = isAdminRole(user.role)
+      ? allSections
+      : allSections.filter((s) => canAccessSection(user, s.id));
+
+    if (!isAdminRole(user.role) && visibleSections.length === 0) {
+      res.status(403).json({ error: 'No assigned sections available to export.' });
+      return;
+    }
+
+    const targetSections = sectionFilter !== null
+      ? visibleSections.filter((s) => s.id === sectionFilter)
+      : visibleSections;
+
+    const sectionIds = targetSections.map((s) => s.id);
+    const sectionMap = new Map(targetSections.map((s) => [s.id, s.name]));
+
+    let classes: Array<{
+      id: number;
+      name: string;
+      grade: number | null;
+      section_id: number | null;
+      class_teacher_name: string | null;
+    }> = [];
+
+    if (sectionIds.length > 0) {
+      const placeholders = sectionIds.map(() => '?').join(',');
+      classes = db.prepare(`
+        SELECT c.id, c.name, c.grade, c.section_id, u.full_name as class_teacher_name
+        FROM classes c
+        LEFT JOIN users u ON c.class_teacher_id = u.id
+        WHERE c.section_id IN (${placeholders})
+        ORDER BY c.grade ASC, c.name ASC
+      `).all(...sectionIds) as typeof classes;
+    }
+
+    if (isAdminRole(user.role) && sectionFilter === null) {
+      const unassigned = db.prepare(`
+        SELECT c.id, c.name, c.grade, c.section_id, u.full_name as class_teacher_name
+        FROM classes c
+        LEFT JOIN users u ON c.class_teacher_id = u.id
+        WHERE c.section_id IS NULL
+        ORDER BY c.grade ASC, c.name ASC
+      `).all() as typeof classes;
+      classes = [...classes, ...unassigned];
+    }
+
+    let statusSql = `
+      SELECT cps.class_id, cps.school_date, cps.period_number, cps.status, cps.activity_note,
+             cps.revision, cps.updated_at, u.full_name as recorded_by_name
+      FROM classroom_period_statuses cps
+      JOIN users u ON cps.recorded_by_user_id = u.id
+      WHERE cps.school_date >= ? AND cps.school_date <= ?
+    `;
+    const statusParams: Array<string | number> = [rangeStart, rangeEnd];
+    if (periodFilter !== null) {
+      statusSql += ' AND cps.period_number = ?';
+      statusParams.push(periodFilter);
+    }
+
+    const statusRows = db.prepare(statusSql).all(...statusParams) as Array<{
+      class_id: number;
+      school_date: string;
+      period_number: number;
+      status: string;
+      activity_note: string | null;
+      revision: number;
+      updated_at: string | null;
+      recorded_by_name: string | null;
+    }>;
+
+    const statusMap = new Map<string, (typeof statusRows)[number]>();
+    for (const row of statusRows) {
+      statusMap.set(`${row.class_id}|${row.school_date}|${row.period_number}`, row);
+    }
+
+    const headers = [
+      'Date',
+      'Calendar Day Type',
+      'Period Number',
+      'Period Name',
+      'Section',
+      'Grade',
+      'Class',
+      'Class Teacher',
+      'Status',
+      'Activity Note',
+      'Recorded By',
+      'Recorded At',
+      'Revision'
+    ];
+
+    const lines: string[] = [headers.map((h) => formatCsvCell(h, false)).join(',')];
+    const exportDates = enumerateCivilDates(rangeStart, rangeEnd);
+
+    for (const d of exportDates) {
+      const dayCtx = resolveActivePeriodContext(d);
+      let dayTypeLabel = 'Regular School Day';
+      if (dayCtx.state === 'holiday') {
+        dayTypeLabel = dayCtx.calendarOverride?.title
+          ? `Holiday: ${dayCtx.calendarOverride.title}`
+          : 'Holiday';
+      } else if (dayCtx.state === 'exam_day') {
+        dayTypeLabel = dayCtx.calendarOverride?.title
+          ? `Exam Day: ${dayCtx.calendarOverride.title}`
+          : 'Exam Day';
+      } else if (dayCtx.state === 'weekend') {
+        dayTypeLabel = 'Weekend';
+      } else if (dayCtx.calendarOverride) {
+        const prefix = dayCtx.calendarOverride.dayType === 'special_school_day'
+          ? 'Special School Day'
+          : 'Calendar Override';
+        dayTypeLabel = `${prefix}: ${dayCtx.calendarOverride.title}`;
+      }
+
+      const dayTeachingPeriods = dayCtx.availablePeriods
+        .filter((p) => p.isTeaching && p.periodNumber !== null)
+        .map((p) => ({ periodNumber: p.periodNumber as number, name: p.name }));
+
+      const fallbackPeriods = Array.from({ length: 9 }, (_, i) => ({
+        periodNumber: i + 1,
+        name: `Period ${i + 1}`
+      }));
+
+      const periodsPool = dayTeachingPeriods.length > 0 ? dayTeachingPeriods : fallbackPeriods;
+      const periodsToExport = periodFilter !== null
+        ? [periodsPool.find((p) => p.periodNumber === periodFilter) || { periodNumber: periodFilter, name: `Period ${periodFilter}` }]
+        : periodsPool;
+
+      for (const periodInfo of periodsToExport) {
+        for (const cls of classes) {
+          const rec = statusMap.get(`${cls.id}|${d}|${periodInfo.periodNumber}`);
+          const sectionName = cls.section_id ? (sectionMap.get(cls.section_id) || 'Section') : 'Unassigned Classes';
+          const statusLabel = rec ? (STATUS_LABELS[rec.status] || rec.status) : 'Pending';
+
+          const cells = [
+            d,
+            dayTypeLabel,
+            periodInfo.periodNumber,
+            periodInfo.name,
+            sectionName,
+            cls.grade ?? '',
+            cls.name,
+            cls.class_teacher_name || '',
+            statusLabel,
+            rec?.activity_note || '',
+            rec?.recorded_by_name || '',
+            rec?.updated_at || '',
+            rec?.revision ?? 0
+          ];
+
+          lines.push(cells.map((cell) => formatCsvCell(cell, true)).join(','));
+        }
+      }
+    }
+
+    const rowCount = lines.length - 1;
+    logAudit(
+      user.id,
+      user.username,
+      'CLASSROOM_STATUS_CSV_EXPORT',
+      'classroom_period_statuses',
+      rangeStart === rangeEnd ? rangeStart : `${rangeStart}:${rangeEnd}`,
+      {
+        rangeStart,
+        rangeEnd,
+        periodFilter,
+        sectionFilter,
+        rowCount
+      },
+      req.ip
+    );
+
+    const filename = rangeStart === rangeEnd
+      ? `classroom-status-${rangeStart}.csv`
+      : `classroom-status-${rangeStart}_to_${rangeEnd}.csv`;
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(`\uFEFF${lines.join('\r\n')}`);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to export classroom status CSV.' });
   }
 });
 

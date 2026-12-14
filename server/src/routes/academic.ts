@@ -20,6 +20,7 @@ import {
   EnrollmentCategory
 } from '../services/studentEnrollmentService.js';
 import { getActiveStaffAuthorizations } from '../services/academicAuthorizationService.js';
+import { getEnrichedStaffRecord } from '../services/staffService.js';
 
 const router = Router();
 
@@ -80,7 +81,10 @@ router.get('/classes', requireAuth, (req, res) => {
 
   query += ' ORDER BY c.grade ASC, c.name ASC';
 
-  const classes = db.prepare(query).all(...params) as any[];
+  const rawClasses = db.prepare(query).all(...params) as any[];
+  const classes = isAdminRole(req.user!.role)
+    ? rawClasses
+    : rawClasses.filter((cls: any) => canAccessClass(req.user!, cls.id));
 
   // Also attach all assigned class teachers per class
   for (const cls of classes) {
@@ -157,6 +161,15 @@ router.get('/subjects', requireAuth, (req, res) => {
 // Class Subjects
 router.get('/classes/:id/subjects', requireAuth, (req, res) => {
   const classId = Number(req.params.id);
+  if (!classId || isNaN(classId)) {
+    res.status(400).json({ error: 'Valid class ID is required.' });
+    return;
+  }
+
+  if (!canAccessClass(req.user!, classId)) {
+    res.status(403).json({ error: 'Access denied. You are not assigned to this class.' });
+    return;
+  }
 
   const subjects = db.prepare(`
     SELECT s.*, cs.id as class_subject_id
@@ -1240,7 +1253,15 @@ router.get('/dashboard-summary', requireAuth, (req, res) => {
       sec.classes = secClasses;
     }
 
-    // 5. Recent audit logs
+    // 5. Pending self-registration requests count (Admin/Super Admin only)
+    const pendingRegRow = db.prepare(`
+      SELECT COUNT(*) as count
+      FROM users
+      WHERE account_status = 'pending_verification'
+    `).get() as { count: number };
+    const pendingRegistrationsCount = Number(pendingRegRow?.count || 0);
+
+    // 6. Recent audit logs
     const recentLogs = db.prepare(`
       SELECT id, username, action, entity_type, entity_id, timestamp, details
       FROM audit_logs
@@ -1261,8 +1282,10 @@ router.get('/dashboard-summary', requireAuth, (req, res) => {
         absentCount,
         lateCount,
         excusedCount,
-        attendanceRate
+        attendanceRate,
+        pendingRegistrationsCount
       },
+      pendingRegistrationsCount,
       sections,
       recentLogs
     });
@@ -1279,17 +1302,27 @@ router.get('/dashboard-summary', requireAuth, (req, res) => {
   const homeroomClasses: any[] = [];
   for (const cId of homeroomClassIds) {
     const cls = db.prepare(`
-      SELECT c.id, c.name, c.grade, sec.name as section_name,
+      SELECT c.id, c.name, c.grade, c.section_id, sec.name as section_name,
         (SELECT COUNT(*) FROM enrollments e WHERE e.class_id = c.id AND e.status = 'enrolled') as student_count,
-        (SELECT COUNT(*) FROM attendance_sessions asess WHERE asess.class_id = c.id AND asess.date = ? AND asess.status = 'submitted') as is_submitted
+        (SELECT COUNT(*) FROM attendance_sessions asess WHERE asess.class_id = c.id AND asess.date = ? AND asess.status = 'submitted') as is_submitted,
+        (SELECT COUNT(*) FROM attendance_records ar JOIN attendance_sessions asess ON ar.session_id = asess.id WHERE asess.class_id = c.id AND asess.date = ? AND ar.status = 'present') as present_count,
+        (SELECT COUNT(*) FROM attendance_records ar JOIN attendance_sessions asess ON ar.session_id = asess.id WHERE asess.class_id = c.id AND asess.date = ? AND ar.status = 'absent') as absent_count,
+        (SELECT COUNT(*) FROM attendance_records ar JOIN attendance_sessions asess ON ar.session_id = asess.id WHERE asess.class_id = c.id AND asess.date = ? AND ar.status = 'late') as late_count,
+        (SELECT COUNT(*) FROM attendance_records ar JOIN attendance_sessions asess ON ar.session_id = asess.id WHERE asess.class_id = c.id AND asess.date = ? AND ar.status = 'excused') as excused_count
       FROM classes c
       LEFT JOIN sections sec ON c.section_id = sec.id
       WHERE c.id = ?
-    `).get(today, cId) as any;
+    `).get(today, today, today, today, today, cId) as any;
     if (cls) {
+      const marked = Number(cls.present_count || 0) + Number(cls.absent_count || 0);
       homeroomClasses.push({
         ...cls,
-        is_submitted: cls.is_submitted > 0
+        is_submitted: cls.is_submitted > 0,
+        present_count: Number(cls.present_count || 0),
+        absent_count: Number(cls.absent_count || 0),
+        late_count: Number(cls.late_count || 0),
+        excused_count: Number(cls.excused_count || 0),
+        attendance_rate: marked > 0 ? Math.round((Number(cls.present_count || 0) / marked) * 100) : null
       });
     }
   }
@@ -1399,6 +1432,169 @@ router.get('/dashboard-summary', requireAuth, (req, res) => {
     sections: [],
     homeroom_classes: homeroomClasses
   });
+});
+
+// ============================================================================
+// Section-Scoped Staff Directory (for Sectional Heads & Admins)
+// ============================================================================
+function hasSectionHeadStaffAccess(user: Express.Request['user']): { allowed: boolean; sectionIds: number[] } {
+  if (!user) return { allowed: false, sectionIds: [] };
+  if (isAdminRole(user.role)) return { allowed: true, sectionIds: [] };
+  const assignments = getUserAssignments(user.id);
+  const allowed = user.role === 'section_head' || assignments.sectionHeadSectionIds.length > 0;
+  return { allowed, sectionIds: assignments.sectionHeadSectionIds };
+}
+
+router.get('/staff', requireAuth, (req, res) => {
+  const user = req.user!;
+  const access = hasSectionHeadStaffAccess(user);
+  if (!access.allowed) {
+    res.status(403).json({ error: 'Access denied. Sectional Head or Administrator role required.' });
+    return;
+  }
+
+  const { sectionId } = req.query;
+  let targetSectionIds = access.sectionIds;
+
+  if (sectionId && typeof sectionId === 'string' && sectionId !== 'all' && Number.isInteger(Number(sectionId))) {
+    const sId = Number(sectionId);
+    if (!isAdminRole(user.role) && !canAccessSection(user, sId)) {
+      res.status(403).json({ error: 'Access denied for this section.' });
+      return;
+    }
+    targetSectionIds = [sId];
+  }
+
+  if (!isAdminRole(user.role) && targetSectionIds.length === 0) {
+    res.json({ staff: [], teachers: [] });
+    return;
+  }
+
+  let sql = `
+    SELECT DISTINCT u.id, u.full_name
+    FROM users u
+    WHERE u.role IN ('section_head', 'teacher')
+      AND u.account_status IN ('verified', 'suspended')
+  `;
+  const params: number[] = [];
+
+  if (!isAdminRole(user.role) || targetSectionIds.length > 0) {
+    const placeholders = targetSectionIds.map(() => '?').join(',');
+    sql += `
+      AND (
+        EXISTS (SELECT 1 FROM classes c WHERE c.class_teacher_id = u.id AND c.section_id IN (${placeholders}))
+        OR EXISTS (
+          SELECT 1 FROM teacher_assignments ta
+          JOIN classes c ON ta.class_id = c.id
+          WHERE ta.teacher_id = u.id AND c.section_id IN (${placeholders})
+        )
+        OR EXISTS (
+          SELECT 1 FROM section_head_assignments sha
+          WHERE sha.user_id = u.id AND sha.section_id IN (${placeholders})
+        )
+      )
+    `;
+    params.push(...targetSectionIds, ...targetSectionIds, ...targetSectionIds);
+  }
+
+  sql += ' ORDER BY u.full_name ASC';
+  const rows = db.prepare(sql).all(...params) as Array<{ id: number }>;
+  const staff = rows
+    .map((r) => getEnrichedStaffRecord(Number(r.id)))
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  res.json({ staff, teachers: staff });
+});
+
+router.get('/staff/:id', requireAuth, (req, res) => {
+  const user = req.user!;
+  const access = hasSectionHeadStaffAccess(user);
+  if (!access.allowed) {
+    res.status(403).json({ error: 'Access denied. Sectional Head or Administrator role required.' });
+    return;
+  }
+
+  const targetId = Number(req.params.id);
+  const staff = getEnrichedStaffRecord(targetId);
+
+  if (!staff || !['section_head', 'teacher', ...(isAdminRole(user.role) ? ['admin'] : [])].includes(staff.role) || !['verified', 'suspended'].includes(staff.account_status)) {
+    res.status(404).json({ error: 'Staff member not found.' });
+    return;
+  }
+
+  if (!isAdminRole(user.role)) {
+    const mySet = new Set(access.sectionIds.map(Number));
+    const headsMySection = (staff.assigned_sections || []).some((s: any) => mySet.has(Number(s.id)));
+    const teachesMyClass = (staff.assigned_classes || []).some((c: any) => c.section_id && mySet.has(Number(c.section_id)));
+    const subjectInMySection = (() => {
+      if ((staff.assigned_subjects || []).length === 0) return false;
+      const classIds = (staff.assigned_subjects || []).map((sub: any) => Number(sub.class_id)).filter(Boolean);
+      if (classIds.length === 0) return false;
+      const placeholders = classIds.map(() => '?').join(',');
+      const clsRows = db.prepare(`SELECT section_id FROM classes WHERE id IN (${placeholders})`).all(...classIds) as Array<{ section_id: number | null }>;
+      return clsRows.some((r) => r.section_id && mySet.has(Number(r.section_id)));
+    })();
+
+    if (!headsMySection && !teachesMyClass && !subjectInMySection) {
+      res.status(403).json({ error: 'Access denied. Staff member is not assigned to your section(s).' });
+      return;
+    }
+  }
+
+  let recent_activity: Array<{
+    id: number;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    details: Record<string, any> | null;
+    ip_address: string | null;
+    timestamp: string;
+  }> = [];
+
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, action, entity_type, entity_id, details, ip_address, timestamp
+         FROM audit_logs
+         WHERE user_id = ?
+         ORDER BY timestamp DESC, id DESC
+         LIMIT 25`
+      )
+      .all(targetId) as Array<{
+      id: number;
+      action: string;
+      entity_type: string;
+      entity_id: string | null;
+      details: string | null;
+      ip_address: string | null;
+      timestamp: string;
+    }>;
+
+    recent_activity = rows.map((r) => {
+      let parsedDetails: Record<string, any> | null = null;
+      if (r.details) {
+        try {
+          parsedDetails = JSON.parse(r.details);
+        } catch {
+          parsedDetails = null;
+        }
+      }
+      return {
+        id: r.id,
+        action: r.action,
+        entity_type: r.entity_type,
+        entity_id: r.entity_id || null,
+        details: parsedDetails,
+        ip_address: r.ip_address || null,
+        timestamp: r.timestamp
+      };
+    });
+  } catch {
+    recent_activity = [];
+  }
+
+  const enrichedStaff = { ...staff, recent_activity };
+  res.json({ staff: enrichedStaff, teacher: enrichedStaff });
 });
 
 export default router;

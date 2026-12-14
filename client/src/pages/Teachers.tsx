@@ -17,7 +17,8 @@ import {
   AlertTriangle,
   Phone,
   BookOpen,
-  History
+  History,
+  ArrowLeft
 } from 'lucide-react';
 import {
   Modal,
@@ -26,7 +27,6 @@ import {
   Textarea,
   Select,
   MultiSelect,
-  Badge,
   Alert,
   Paper,
   Button,
@@ -50,6 +50,55 @@ interface StaffProps {
   onNavigate?: (tab: string) => void;
 }
 
+const STAFF_ACTIVITY_LABELS: Record<string, string> = {
+  USER_LOGIN: 'Signed In',
+  USER_LOGOUT: 'Signed Out',
+  USER_PROFILE_UPDATE: 'Profile Updated',
+  USER_EMAIL_CHANGE: 'Email Changed',
+  PASSWORD_CHANGE: 'Password Changed',
+  REGISTRATION_VERIFIED: 'Account Verified',
+  ADMIN_PASSWORD_RESET: 'Temporary Password Issued',
+  ATTENDANCE_SUBMIT: 'Attendance Submitted',
+  ATTENDANCE_DRAFT: 'Attendance Draft Saved',
+  CLASSROOM_STATUS_RECORD: 'Classroom Status Recorded',
+  CLASSROOM_STATUS_UPDATE: 'Classroom Status Updated',
+  CLASSROOM_STATUS_CSV_EXPORT: 'Classroom Status CSV Exported'
+};
+
+function formatStaffDateTime(ts?: string | null, fallback = '—'): string {
+  if (!ts) return fallback;
+  const raw = String(ts).trim();
+  if (!raw) return fallback;
+  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
+  const parsed = new Date(isoCandidate);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleString('en-US', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+}
+
+function formatActivitySummary(evt: any): string {
+  const d = evt?.details;
+  if (!d) return 'System event';
+  if (typeof d === 'string') return d;
+  if (d.message) return String(d.message);
+  if (d.newEmail) return `Updated email to ${d.newEmail}`;
+  if (d.className && d.periodNumber) {
+    return `${d.className} · Period ${d.periodNumber} (${d.newStatus || d.status || ''})`.trim();
+  }
+  if (d.className && d.date) return `${d.className} (${d.date})`;
+  if (d.full_name) return `Profile (${d.full_name})`;
+  if (d.rangeStart && d.rangeEnd) return `${d.rangeStart} to ${d.rangeEnd} (${d.rowCount ?? 0} rows)`;
+  return 'Account activity';
+}
+
 export const Teachers: React.FC<StaffProps> = ({ user }) => {
   const { showSuccess, showError } = useToast();
   const isAdmin = isUserAdmin(user);
@@ -68,10 +117,12 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
   const [sectionFilter, setSectionFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
-  // Modal states
+  // Modal & full-page view states
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [showViewModal, setShowViewModal] = useState(false);
+  const [viewingStaffId, setViewingStaffId] = useState<number | null>(null);
+  const [viewingDetail, setViewingDetail] = useState<any | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState<any | null>(null);
 
@@ -140,7 +191,7 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
       setLoading(true);
       setError(null);
       const [staffRes, classesRes, sectionsRes] = await Promise.all([
-        api.getStaff(),
+        isAdmin ? api.getStaff() : api.getSectionStaff(),
         api.getClasses().catch(() => ({ classes: [] })),
         api.getSections().catch(() => ({ sections: [] }))
       ]);
@@ -153,7 +204,7 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -250,10 +301,39 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
     }
   });
 
-  // Open View Modal
-  const openViewModal = (staff: any) => {
+  const viewedStaff = useMemo(() => {
+    if (viewingStaffId === null) return null;
+    const base = staffList.find((s) => Number(s.id) === Number(viewingStaffId)) || selectedStaff;
+    if (!base) return null;
+    if (viewingDetail && Number(viewingDetail.id) === Number(base.id)) {
+      return { ...base, ...viewingDetail };
+    }
+    return base;
+  }, [viewingStaffId, staffList, selectedStaff, viewingDetail]);
+
+  const fetchStaffDetail = useCallback(async (staffId: number) => {
+    setLoadingDetail(true);
+    try {
+      const res = isAdmin
+        ? await api.getStaffMember(staffId)
+        : await api.getSectionStaffMember(staffId);
+      if (res?.staff) {
+        setViewingDetail(res.staff);
+      }
+    } catch {
+      // Keep fallback summary fields from directory list
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, [isAdmin]);
+
+  // Open Full-Page Staff Profile
+  const openViewPage = (staff: any) => {
     setSelectedStaff(staff);
-    setShowViewModal(true);
+    setViewingDetail(null);
+    setViewingStaffId(Number(staff.id));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    void fetchStaffDetail(Number(staff.id));
   };
 
   // Open Edit Modal
@@ -300,9 +380,13 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
 
       await api.updateStaff(selectedStaff.id, payload);
       showSuccess(`Staff profile and assignments for "${payload.full_name}" updated.`);
+      const updatedId = Number(selectedStaff.id);
       setShowEditModal(false);
       setSelectedStaff(null);
       await loadStaffData();
+      if (viewingStaffId !== null && Number(viewingStaffId) === updatedId) {
+        await fetchStaffDetail(updatedId);
+      }
     } catch (err: any) {
       showError(err.message || 'Failed to update staff record.');
     }
@@ -325,7 +409,11 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
         email: resetTargetStaff.email,
         temporaryPassword: res.temporaryPassword
       });
+      const targetId = Number(resetTargetStaff.id);
       setResetTargetStaff(null);
+      if (viewingStaffId !== null && Number(viewingStaffId) === targetId) {
+        await fetchStaffDetail(targetId);
+      }
     } catch (err: any) {
       showError(err.message || 'Failed to issue temporary password.');
     } finally {
@@ -400,12 +488,399 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
 
   return (
     <div className="teachers-page">
-      {/* Header */}
-      <header className="teachers-header">
+      {viewedStaff ? (
+        <Stack gap="lg">
+          <header className="teachers-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+              <Button
+                variant="default"
+                size="sm"
+                leftSection={<ArrowLeft size={15} />}
+                onClick={() => {
+                  setViewingStaffId(null);
+                  setViewingDetail(null);
+                  setSelectedStaff(null);
+                }}
+              >
+                Back to Staff Directory
+              </Button>
+              <div>
+                <h1 className="teachers-title" style={{ fontSize: '1.35rem' }}>
+                  Staff Profile &amp; Access Record
+                </h1>
+                <p style={{ margin: '0.15rem 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  Staff identity, login status, access scope, and recent system activity.
+                </p>
+              </div>
+            </div>
+
+            {canEditTargetStaff(viewedStaff) && (
+              <Group gap="xs" wrap="wrap">
+                <Button
+                  variant="default"
+                  size="sm"
+                  leftSection={<KeyRound size={15} />}
+                  onClick={() => handleResetStaffPassword(viewedStaff)}
+                >
+                  Issue Temporary Password
+                </Button>
+                <Button
+                  color="blue"
+                  size="sm"
+                  leftSection={<Edit2 size={15} />}
+                  onClick={() => openEditModal(viewedStaff)}
+                >
+                  Edit Profile &amp; Access
+                </Button>
+              </Group>
+            )}
+          </header>
+
+          {/* Unified Staff Record & Assigned Access Card */}
+          <Paper withBorder p="xl" radius="lg" shadow="xs">
+            <Group justify="space-between" align="center" wrap="wrap" gap="md">
+              <div className="teacher-profile-cell">
+                <div className="teacher-avatar" style={{ width: 46, height: 46, fontSize: '1rem' }}>
+                  {cleanStaffDisplayName(viewedStaff.full_name)
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((p: string) => p[0]?.toUpperCase())
+                    .join('') || 'S'}
+                </div>
+                <div className="teacher-name-box">
+                  <Text fw={700} size="lg" style={{ lineHeight: 1.25 }}>
+                    {cleanStaffDisplayName(viewedStaff.full_name)}
+                  </Text>
+                  <Text size="sm" c="dimmed" mt={2}>
+                    {viewedStaff.email}
+                  </Text>
+                </div>
+              </div>
+
+              <Group gap="xs">
+                {viewedStaff.role === 'admin' || viewedStaff.role === 'super_admin' ? (
+                  <span className="role-badge admin">
+                    <Shield size={12} aria-hidden="true" />
+                    {getRoleDisplayLabel(viewedStaff.role)}
+                  </span>
+                ) : viewedStaff.role === 'section_head' ? (
+                  <span className="role-badge section_head">
+                    <Layers size={12} aria-hidden="true" />
+                    Sectional Head
+                  </span>
+                ) : (
+                  <span className="role-badge class_teacher">
+                    <School size={12} aria-hidden="true" />
+                    Teacher
+                  </span>
+                )}
+                <span
+                  className={`status-badge ${
+                    viewedStaff.account_status === 'verified' && viewedStaff.is_active ? 'active' : 'inactive'
+                  }`}
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background:
+                        viewedStaff.account_status === 'verified' && viewedStaff.is_active ? '#10b981' : '#ef4444'
+                    }}
+                  />
+                  {viewedStaff.account_status === 'verified' && viewedStaff.is_active ? 'Verified' : 'Suspended'}
+                </span>
+              </Group>
+            </Group>
+
+            <Divider my="lg" />
+
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg">
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Full Name
+                </Text>
+                <Text size="sm" fw={600}>
+                  {cleanStaffDisplayName(viewedStaff.full_name)}
+                </Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Staff ID
+                </Text>
+                <code style={{
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  background: 'var(--bg-subtle, #f1f5f9)',
+                  border: '1px solid var(--border-color)',
+                  padding: '0.18rem 0.5rem',
+                  borderRadius: 5
+                }}>
+                  {viewedStaff.staff_id || (viewedStaff.username || '').toUpperCase()}
+                </code>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Login Email Address
+                </Text>
+                <Text size="sm">{viewedStaff.email}</Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Phone Number
+                </Text>
+                <Text size="sm">{viewedStaff.phone_number || '—'}</Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  System Role
+                </Text>
+                <Text size="sm" fw={500}>
+                  {getRoleDisplayLabel(viewedStaff.role)}
+                </Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={6}>
+                  Assign Classes &amp; Sections
+                </Text>
+                <div className="teachers-access-cell" style={{ maxWidth: '100%' }}>
+                  {(viewedStaff.assigned_sections || []).length > 0 && (
+                    <div className="teachers-access-row">
+                      <span className="teachers-access-group-icon" title="Assigned Sections">
+                        <Layers size={12} aria-hidden="true" />
+                      </span>
+                      {viewedStaff.assigned_sections.map((sec: any) => (
+                        <span key={sec.id} className="access-chip section">
+                          {sec.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(viewedStaff.assigned_classes || []).length > 0 && (
+                    <div className="teachers-access-row">
+                      <span className="teachers-access-group-icon" title="Assigned Classes">
+                        <School size={12} aria-hidden="true" />
+                      </span>
+                      {viewedStaff.assigned_classes.map((cls: any) => (
+                        <span key={cls.id} className="access-chip class">
+                          {cls.name}
+                          {cls.is_primary_class_teacher ? ' (Primary)' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(viewedStaff.assigned_subjects || []).length > 0 && (
+                    <div className="teachers-access-row">
+                      <span className="teachers-access-group-icon" title="Subject Allocations">
+                        <BookOpen size={12} aria-hidden="true" />
+                      </span>
+                      {viewedStaff.assigned_subjects.map((sub: any) => (
+                        <span key={sub.assignment_id} className="access-chip subject">
+                          {sub.class_name}: {sub.subject_name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(viewedStaff.assigned_sections || []).length === 0 &&
+                    (viewedStaff.assigned_classes || []).length === 0 &&
+                    (viewedStaff.assigned_subjects || []).length === 0 && (
+                      <Text size="sm" c="dimmed">
+                        {viewedStaff.role === 'admin' || viewedStaff.role === 'super_admin'
+                          ? 'School-wide Access'
+                          : 'No classes or sections assigned'}
+                      </Text>
+                    )}
+                </div>
+              </div>
+            </SimpleGrid>
+
+            <Divider my="lg" />
+
+            <div>
+              <Text size="xs" c="dimmed" fw={600} mb={4}>
+                Description / Responsibilities
+              </Text>
+              <Text size="sm" c={viewedStaff.description ? undefined : 'dimmed'}>
+                {viewedStaff.description || '—'}
+              </Text>
+            </div>
+          </Paper>
+
+          {/* Login Details & Security Status Card */}
+          <Paper withBorder p="xl" radius="lg" shadow="xs">
+            <Text size="sm" fw={700} mb="md">
+              Login Details
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: 2, md: 3 }} spacing="lg">
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Login Username
+                </Text>
+                <code style={{
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  background: 'var(--bg-subtle, #f1f5f9)',
+                  border: '1px solid var(--border-color)',
+                  padding: '0.18rem 0.5rem',
+                  borderRadius: 5
+                }}>
+                  {viewedStaff.username || '—'}
+                </code>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Login Email Address
+                </Text>
+                <Text size="sm">{viewedStaff.email}</Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Last Login
+                </Text>
+                <Text size="sm" fw={500}>
+                  {formatStaffDateTime(viewedStaff.last_login_at, 'Never signed in')}
+                </Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Password Updated
+                </Text>
+                <Text size="sm">
+                  {formatStaffDateTime(viewedStaff.password_changed_at, 'Initial setup')}
+                </Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Email Updated
+                </Text>
+                <Text size="sm">
+                  {formatStaffDateTime(viewedStaff.email_updated_at, 'Unchanged')}
+                </Text>
+              </div>
+              <div>
+                <Text size="xs" c="dimmed" fw={600} mb={4}>
+                  Account Created &amp; Password State
+                </Text>
+                <Text size="sm">
+                  {formatStaffDateTime(viewedStaff.created_at, '—')}
+                  {viewedStaff.must_change_password ? ' · Temp password active' : ''}
+                </Text>
+              </div>
+            </SimpleGrid>
+          </Paper>
+
+          {/* Past Activity Log Card */}
+          <Paper withBorder p="xl" radius="lg" shadow="xs">
+            <Group justify="space-between" align="center" mb="md">
+              <Group gap={6}>
+                <History size={16} />
+                <Text size="sm" fw={700}>Past Activity</Text>
+              </Group>
+              <Text size="xs" c="dimmed">
+                {loadingDetail
+                  ? 'Loading recent activity...'
+                  : `${(viewedStaff.recent_activity || []).length} recent event(s)`}
+              </Text>
+            </Group>
+
+            {(viewedStaff.recent_activity || []).length > 0 ? (
+              <div className="teachers-table-responsive">
+                <table className="teachers-table">
+                  <thead>
+                    <tr>
+                      <th>Date &amp; Time</th>
+                      <th>Activity</th>
+                      <th>Summary</th>
+                      <th style={{ textAlign: 'right' }}>IP Address</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {viewedStaff.recent_activity.map((evt: any) => (
+                      <tr key={evt.id}>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <Text size="xs" c="dimmed">
+                            {formatStaffDateTime(evt.timestamp)}
+                          </Text>
+                        </td>
+                        <td>
+                          <Text size="xs" fw={600}>
+                            {STAFF_ACTIVITY_LABELS[evt.action] || evt.action.replace(/_/g, ' ')}
+                          </Text>
+                        </td>
+                        <td>
+                          <Text size="xs">{formatActivitySummary(evt)}</Text>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <Text size="xs" c="dimmed">{evt.ip_address || '—'}</Text>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Text size="sm" c="dimmed">
+                {loadingDetail ? 'Loading activity logs...' : 'No recorded system or login activity yet.'}
+              </Text>
+            )}
+          </Paper>
+
+          {(viewedStaff.assignment_history || []).length > 0 && (
+            <Paper withBorder p="xl" radius="lg" shadow="xs">
+              <Group gap={6} mb="md">
+                <History size={16} />
+                <Text size="sm" fw={700}>Assignment History</Text>
+              </Group>
+              <div className="teachers-table-responsive">
+                <table className="teachers-table">
+                  <thead>
+                    <tr>
+                      <th>Action</th>
+                      <th>Target</th>
+                      <th>Changed By</th>
+                      <th style={{ textAlign: 'right' }}>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {viewedStaff.assignment_history.map((h: any) => (
+                      <tr key={h.id}>
+                        <td>
+                          <Text size="xs" fw={600}>{h.action.replace('_', ' ')}</Text>
+                        </td>
+                        <td>
+                          <Text size="xs">{h.target_label}</Text>
+                        </td>
+                        <td>
+                          <Text size="xs" c="dimmed">{h.changed_by_name || 'System'}</Text>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <Text size="xs" c="dimmed">
+                            {h.created_at ? new Date(h.created_at).toLocaleDateString() : '—'}
+                          </Text>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Paper>
+          )}
+        </Stack>
+      ) : (
+        <>
+          {/* Header */}
+          <header className="teachers-header">
         <div>
-          <h1 className="teachers-title">Central Staff Directory</h1>
+          <h1 className="teachers-title">
+            {isAdmin ? 'Central Staff Directory' : 'Section Staff Directory'}
+          </h1>
           <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-            Single source of truth for verified school staff profiles, roles, and class or section assignments.
+            {isAdmin
+              ? 'Single source of truth for verified school staff profiles, roles, and class or section assignments.'
+              : 'Verified staff and teachers assigned to classes within your managed section(s).'}
           </p>
         </div>
 
@@ -447,15 +922,17 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
           </div>
         </div>
 
-        <div className="teachers-kpi-card">
-          <div className="teachers-kpi-icon purple">
-            <Shield size={22} />
+        {isAdmin && (
+          <div className="teachers-kpi-card">
+            <div className="teachers-kpi-icon purple">
+              <Shield size={22} />
+            </div>
+            <div className="teachers-kpi-info">
+              <span className="teachers-kpi-value">{metrics.adminCount}</span>
+              <span className="teachers-kpi-label">Administration</span>
+            </div>
           </div>
-          <div className="teachers-kpi-info">
-            <span className="teachers-kpi-value">{metrics.adminCount}</span>
-            <span className="teachers-kpi-label">Administration</span>
-          </div>
-        </div>
+        )}
 
         <div className="teachers-kpi-card">
           <div className="teachers-kpi-icon green">
@@ -524,13 +1001,15 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
           >
             All Staff
           </button>
-          <button
-            type="button"
-            className={`teachers-filter-pill ${roleFilter === 'admin' ? 'active' : ''}`}
-            onClick={() => setRoleFilter('admin')}
-          >
-            Administration
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className={`teachers-filter-pill ${roleFilter === 'admin' ? 'active' : ''}`}
+              onClick={() => setRoleFilter('admin')}
+            >
+              Administration
+            </button>
+          )}
           <button
             type="button"
             className={`teachers-filter-pill ${roleFilter === 'section_head' ? 'active' : ''}`}
@@ -584,8 +1063,10 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
                   const assignedSections = staff.assigned_sections || [];
                   const assignedClasses = staff.assigned_classes || [];
                   const assignedSubjects = staff.assigned_subjects || [];
-                  const visibleClasses = assignedClasses.slice(0, 5);
-                  const hiddenClasses = assignedClasses.slice(5);
+                  const visibleSections = assignedSections.slice(0, 2);
+                  const hiddenSections = assignedSections.slice(2);
+                  const visibleClasses = assignedClasses.slice(0, 4);
+                  const hiddenClasses = assignedClasses.slice(4);
 
                   return (
                     <tr key={staff.id}>
@@ -636,49 +1117,83 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
                       </td>
 
                       <td>
-                        <Group gap={4} wrap="wrap" style={{ minWidth: 220, maxWidth: 340 }}>
-                          {assignedSections.map((sec: any) => (
-                            <Badge key={`sec-${sec.id}`} size="xs" color="teal" variant="light">
-                              {sec.name}
-                            </Badge>
-                          ))}
-                          {visibleClasses.map((cls: any) => (
-                            <Badge key={`cls-${cls.id}`} size="xs" color="blue" variant="light">
-                              {cls.name}
-                            </Badge>
-                          ))}
-                          {hiddenClasses.length > 0 && (
-                            <Tooltip
-                              label={hiddenClasses.map((c: any) => c.name).join(', ')}
-                              multiline
-                              maw={240}
-                            >
-                              <Badge size="xs" color="blue" variant="outline" style={{ cursor: 'default' }}>
-                                +{hiddenClasses.length} more
-                              </Badge>
-                            </Tooltip>
+                        <div className="teachers-access-cell">
+                          {assignedSections.length > 0 && (
+                            <div className="teachers-access-row">
+                              <span className="teachers-access-group-icon" title="Assigned Sections">
+                                <Layers size={12} aria-hidden="true" />
+                              </span>
+                              {visibleSections.map((sec: any) => (
+                                <span key={`sec-${sec.id}`} className="access-chip section">
+                                  {sec.name}
+                                </span>
+                              ))}
+                              {hiddenSections.length > 0 && (
+                                <Tooltip
+                                  label={hiddenSections.map((s: any) => s.name).join(', ')}
+                                  multiline
+                                  maw={260}
+                                >
+                                  <span className="access-chip section-more">
+                                    +{hiddenSections.length} more
+                                  </span>
+                                </Tooltip>
+                              )}
+                            </div>
                           )}
-                          {assignedSubjects.length > 0 && (
-                            <Tooltip
-                              label={assignedSubjects
-                                .map((sub: any) => `${sub.class_name}: ${sub.subject_name}`)
-                                .join(' • ')}
-                              multiline
-                              maw={280}
-                            >
-                              <Badge size="xs" color="gray" variant="outline" style={{ cursor: 'default' }}>
-                                +{assignedSubjects.length} Subject{assignedSubjects.length === 1 ? '' : 's'}
-                              </Badge>
-                            </Tooltip>
+
+                          {(assignedClasses.length > 0 || assignedSubjects.length > 0) && (
+                            <div className="teachers-access-row">
+                              <span className="teachers-access-group-icon" title="Assigned Classes & Subjects">
+                                <School size={12} aria-hidden="true" />
+                              </span>
+                              {visibleClasses.map((cls: any) => (
+                                <span key={`cls-${cls.id}`} className="access-chip class">
+                                  {cls.name}
+                                </span>
+                              ))}
+                              {hiddenClasses.length > 0 && (
+                                <Tooltip
+                                  label={hiddenClasses.map((c: any) => c.name).join(', ')}
+                                  multiline
+                                  maw={240}
+                                >
+                                  <span className="access-chip class-more">
+                                    +{hiddenClasses.length} more
+                                  </span>
+                                </Tooltip>
+                              )}
+                              {assignedSubjects.length > 0 && (
+                                <Tooltip
+                                  label={assignedSubjects
+                                    .map((sub: any) => `${sub.class_name}: ${sub.subject_name}`)
+                                    .join(' • ')}
+                                  multiline
+                                  maw={280}
+                                >
+                                  <span className="access-chip subject">
+                                    <BookOpen size={11} aria-hidden="true" />
+                                    {assignedSubjects.length} Subject{assignedSubjects.length === 1 ? '' : 's'}
+                                  </span>
+                                </Tooltip>
+                              )}
+                            </div>
                           )}
+
                           {assignedSections.length === 0 &&
                             assignedClasses.length === 0 &&
-                            assignedSubjects.length === 0 && (
+                            assignedSubjects.length === 0 &&
+                            (staff.role === 'admin' || staff.role === 'super_admin' ? (
+                              <span className="access-chip school-wide">
+                                <Shield size={11} aria-hidden="true" />
+                                School-wide Access
+                              </span>
+                            ) : (
                               <Text size="xs" c="dimmed" fs="italic">
-                                {staff.role === 'admin' ? 'School-wide Access' : 'No access assigned'}
+                                No access assigned
                               </Text>
-                            )}
-                        </Group>
+                            ))}
+                        </div>
                       </td>
 
                       <td>
@@ -698,7 +1213,7 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
                       <td style={{ textAlign: 'right' }}>
                         <Group gap={6} justify="flex-end" wrap="nowrap">
                           <Tooltip label="View Full Profile & Assignment History">
-                            <ActionIcon variant="subtle" color="gray" onClick={() => openViewModal(staff)}>
+                            <ActionIcon variant="subtle" color="gray" onClick={() => openViewPage(staff)}>
                               <Eye size={16} />
                             </ActionIcon>
                           </Tooltip>
@@ -736,189 +1251,8 @@ export const Teachers: React.FC<StaffProps> = ({ user }) => {
           </div>
         )}
       </div>
-
-      {/* MODAL 1: VIEW COMPLETE STAFF PROFILE */}
-      <Modal
-        opened={showViewModal && !!selectedStaff}
-        onClose={() => setShowViewModal(false)}
-        title={<Text fw={700}>Staff Profile & Access Record</Text>}
-        size="lg"
-        centered
-      >
-        {selectedStaff && (
-          <Stack gap="md">
-            <Paper withBorder p="md" radius="md">
-              <Group justify="space-between" align="flex-start">
-                <div>
-                  <Text fw={700} size="lg">{cleanStaffDisplayName(selectedStaff.full_name)}</Text>
-                  <Text size="sm" c="dimmed">{selectedStaff.email}</Text>
-                </div>
-                <Group gap="xs">
-                  <Badge color={selectedStaff.role === 'admin' ? 'indigo' : selectedStaff.role === 'section_head' ? 'teal' : 'blue'}>
-                    {getRoleDisplayLabel(selectedStaff.role)}
-                  </Badge>
-                  <Badge color={selectedStaff.account_status === 'verified' && selectedStaff.is_active ? 'green' : 'red'} variant="dot">
-                    {selectedStaff.account_status === 'verified' && selectedStaff.is_active ? 'Verified' : 'Suspended'}
-                  </Badge>
-                </Group>
-              </Group>
-
-              <Divider my="sm" />
-
-              <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
-                <div>
-                  <Text size="xs" c="dimmed">Staff ID</Text>
-                  <Text size="sm" fw={600}>{selectedStaff.staff_id || selectedStaff.username}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Phone Number</Text>
-                  <Text size="sm">{selectedStaff.phone_number || '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Designation</Text>
-                  <Text size="sm">{selectedStaff.designation || '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Qualifications</Text>
-                  <Text size="sm">{selectedStaff.qualifications || '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Joined School</Text>
-                  <Text size="sm">{selectedStaff.joined_date || '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Date of Birth</Text>
-                  <Text size="sm">{selectedStaff.date_of_birth || '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Account Created</Text>
-                  <Text size="sm">{selectedStaff.created_at ? new Date(selectedStaff.created_at).toLocaleString() : '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Last Login</Text>
-                  <Text size="sm">{selectedStaff.last_login_at ? new Date(selectedStaff.last_login_at).toLocaleString() : 'Never'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Password Changed</Text>
-                  <Text size="sm">{selectedStaff.password_changed_at ? new Date(selectedStaff.password_changed_at).toLocaleString() : 'Initial'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Email Updated</Text>
-                  <Text size="sm">{selectedStaff.email_updated_at ? new Date(selectedStaff.email_updated_at).toLocaleString() : 'Unchanged'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Profile Updated</Text>
-                  <Text size="sm">{selectedStaff.profile_updated_at ? new Date(selectedStaff.profile_updated_at).toLocaleString() : '—'}</Text>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Emergency Contact</Text>
-                  <Text size="sm">
-                    {selectedStaff.emergency_contact_name || selectedStaff.emergency_contact_phone
-                      ? `${selectedStaff.emergency_contact_name || 'Contact'} (${selectedStaff.emergency_contact_phone || '—'})`
-                      : '—'}
-                  </Text>
-                </div>
-              </SimpleGrid>
-
-              {selectedStaff.address && (
-                <div style={{ marginTop: 12 }}>
-                  <Text size="xs" c="dimmed">Residential Address</Text>
-                  <Text size="sm">{selectedStaff.address}</Text>
-                </div>
-              )}
-
-              {selectedStaff.description && (
-                <div style={{ marginTop: 12 }}>
-                  <Text size="xs" c="dimmed">Description / Responsibilities</Text>
-                  <Text size="sm">{selectedStaff.description}</Text>
-                </div>
-              )}
-            </Paper>
-
-            <Paper withBorder p="md" radius="md">
-              <Text size="sm" fw={700} mb="xs">Assigned School Access</Text>
-              {(selectedStaff.assigned_sections || []).length > 0 && (
-                <div style={{ marginBottom: 8 }}>
-                  <Text size="xs" c="dimmed" mb={4}>Assigned Sections</Text>
-                  <Group gap={6}>
-                    {selectedStaff.assigned_sections.map((sec: any) => (
-                      <Badge key={sec.id} color="teal" variant="light">{sec.name}</Badge>
-                    ))}
-                  </Group>
-                </div>
-              )}
-              {(selectedStaff.assigned_classes || []).length > 0 && (
-                <div style={{ marginBottom: 8 }}>
-                  <Text size="xs" c="dimmed" mb={4}>Assigned Classes</Text>
-                  <Group gap={6}>
-                    {selectedStaff.assigned_classes.map((cls: any) => (
-                      <Badge key={cls.id} color="blue" variant="light">
-                        {cls.name}{cls.is_primary_class_teacher ? ' (Primary)' : ''}
-                      </Badge>
-                    ))}
-                  </Group>
-                </div>
-              )}
-              {(selectedStaff.assigned_subjects || []).length > 0 && (
-                <div>
-                  <Text size="xs" c="dimmed" mb={4}>Subject Allocations (Preserved)</Text>
-                  <Group gap={6}>
-                    {selectedStaff.assigned_subjects.map((sub: any) => (
-                      <Badge key={sub.assignment_id} color="gray" variant="outline" leftSection={<BookOpen size={11} />}>
-                        {sub.class_name}: {sub.subject_name}
-                      </Badge>
-                    ))}
-                  </Group>
-                </div>
-              )}
-              {(selectedStaff.assigned_sections || []).length === 0 &&
-                (selectedStaff.assigned_classes || []).length === 0 &&
-                (selectedStaff.assigned_subjects || []).length === 0 && (
-                  <Text size="xs" c="dimmed">No specific class or section allocations.</Text>
-                )}
-            </Paper>
-
-            {(selectedStaff.assignment_history || []).length > 0 && (
-              <Paper withBorder p="md" radius="md">
-                <Group gap={6} mb="xs">
-                  <History size={15} />
-                  <Text size="sm" fw={700}>Assignment History</Text>
-                </Group>
-                <Stack gap={6} mah={160} style={{ overflowY: 'auto' }}>
-                  {selectedStaff.assignment_history.map((h: any) => (
-                    <Group key={h.id} justify="space-between" fz="xs">
-                      <Text size="xs">
-                        <strong>{h.action.replace('_', ' ')}</strong>: {h.target_label}
-                        {h.changed_by_name ? ` (by ${h.changed_by_name})` : ''}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {h.created_at ? new Date(h.created_at).toLocaleDateString() : ''}
-                      </Text>
-                    </Group>
-                  ))}
-                </Stack>
-              </Paper>
-            )}
-
-            <Group justify="flex-end">
-              <Button variant="default" onClick={() => setShowViewModal(false)}>Close</Button>
-              {canEditTargetStaff(selectedStaff) && (
-                <Button
-                  color="refinedBlue"
-                  leftSection={<Edit2 size={14} />}
-                  onClick={() => {
-                    const target = selectedStaff;
-                    setShowViewModal(false);
-                    openEditModal(target);
-                  }}
-                >
-                  Edit Profile & Access
-                </Button>
-              )}
-            </Group>
-          </Stack>
-        )}
-      </Modal>
+        </>
+      )}
 
       {/* MODAL 2: ADD VERIFIED STAFF MEMBER */}
       <Modal

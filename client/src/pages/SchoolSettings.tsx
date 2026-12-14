@@ -137,8 +137,6 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
     mode: 'uncontrolled',
     initialValues: {
       school_name_en: '',
-      school_name_ta: '',
-      school_name_si: '',
       secondary_title: '',
       census_no: '',
       school_type: 'National School (1AB)',
@@ -188,8 +186,6 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
       if (res?.profile) {
         const vals = {
           school_name_en: res.profile.school_name_en || '',
-          school_name_ta: res.profile.school_name_ta || '',
-          school_name_si: res.profile.school_name_si || '',
           secondary_title: res.profile.secondary_title || '',
           census_no: res.profile.census_no || '',
           school_type: res.profile.school_type || 'National School (1AB)',
@@ -780,22 +776,6 @@ export const SchoolSettings: React.FC<SchoolSettingsProps> = ({ user, onNavigate
                         disabled={!isEditingProfile}
                         key={profileForm.key('school_name_en')}
                         {...profileForm.getInputProps('school_name_en')}
-                      />
-
-                      <TextInput
-                        label="School Name (Tamil)"
-                        placeholder="e.g. காத்தான்குடி மத்திய கல்லூரி"
-                        disabled={!isEditingProfile}
-                        key={profileForm.key('school_name_ta')}
-                        {...profileForm.getInputProps('school_name_ta')}
-                      />
-
-                      <TextInput
-                        label="School Name (Sinhala)"
-                        placeholder="e.g. කාත්තන්කුඩි මධ්‍ය මහා විද්‍යාලය"
-                        disabled={!isEditingProfile}
-                        key={profileForm.key('school_name_si')}
-                        {...profileForm.getInputProps('school_name_si')}
                       />
 
                       <TextInput

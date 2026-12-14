@@ -81,7 +81,7 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
     roleTag: 'Teacher'
   },
   {
-    roleTitle: 'Teacher (Mathematics)',
+    roleTitle: 'Teacher (Grade 8-B / 9-A)',
     name: 'Mr. Samantha Silva',
     email: 'samantha.silva@skoolsys.edu',
     password: 'teacher123',
@@ -487,8 +487,8 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
 
                   <Textarea
                     label="Description"
-                    description="Position, teaching subjects, or responsibilities"
-                    placeholder="e.g. Mathematics Teacher for Grades 6-8"
+                    description="Class teacher role or responsibilities"
+                    placeholder="e.g. Grade 8-B Class Teacher"
                     minRows={2}
                     leftSection={<FileText size={15} />}
                     key={registerForm.key('description')}

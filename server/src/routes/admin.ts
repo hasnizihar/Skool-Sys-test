@@ -20,71 +20,14 @@ import {
   ensureStaffProfileTx
 } from '../services/staffService.js';
 
+import { parseCsvRows, sanitizeFormulaInjection } from '../utils/csv.js';
+
+export { sanitizeFormulaInjection };
+
 const router = Router();
 
 // Require Admin (Principal) or Super Admin (Developer) for all admin routes
 router.use(requireAuth, requireRole(['admin', 'super_admin']));
-
-/**
- * Institutional Formula Injection Defense
- * Prepends single quote if field starts with formula trigger characters (=, +, -, @, \t, \r)
- */
-export function sanitizeFormulaInjection(value: string | undefined | null): string {
-  if (!value) return '';
-  const str = String(value).trim();
-  if (/^[=+\-@\t\r]/.test(str)) {
-    return `'${str}`;
-  }
-  return str;
-}
-
-function parseCsvRows(csvText: string): Array<Record<string, string>> {
-  const lines = csvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  if (lines.length === 0) return [];
-  
-  const headerLine = lines[0].trim();
-  if (!headerLine) return [];
-  
-  const headers = splitCsvLine(headerLine).map(h => h.toLowerCase().trim().replace(/^['"]|['"]$/g, ''));
-  const rows: Array<Record<string, string>> = [];
-  
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    const values = splitCsvLine(line);
-    const row: Record<string, string> = {};
-    headers.forEach((header, idx) => {
-      row[header] = (values[idx] || '').trim().replace(/^['"]|['"]$/g, '');
-    });
-    rows.push(row);
-  }
-  return rows;
-}
-
-function splitCsvLine(line: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === ',' && !inQuotes) {
-      result.push(current);
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  result.push(current);
-  return result;
-}
 
 // List All System Users (User Role Management — includes Super Admin, Admin, Sectional Head, Teacher)
 router.get('/users', (req, res) => {
@@ -944,7 +887,7 @@ router.post(['/teachers/import', '/staff/import'], (req, res) => {
   }
 });
 
-// Get Single Verified Staff Member by ID
+// Get Single Verified Staff Member by ID (includes recent account & work activity)
 router.get(['/teachers/:id', '/staff/:id'], (req, res) => {
   const teacherId = Number(req.params.id);
   const staff = getEnrichedStaffRecord(teacherId);
@@ -954,7 +897,60 @@ router.get(['/teachers/:id', '/staff/:id'], (req, res) => {
     return;
   }
 
-  res.json({ staff, teacher: staff });
+  let recent_activity: Array<{
+    id: number;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    details: Record<string, any> | null;
+    ip_address: string | null;
+    timestamp: string;
+  }> = [];
+
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, action, entity_type, entity_id, details, ip_address, timestamp
+         FROM audit_logs
+         WHERE user_id = ?
+         ORDER BY timestamp DESC, id DESC
+         LIMIT 25`
+      )
+      .all(teacherId) as Array<{
+      id: number;
+      action: string;
+      entity_type: string;
+      entity_id: string | null;
+      details: string | null;
+      ip_address: string | null;
+      timestamp: string;
+    }>;
+
+    recent_activity = rows.map((r) => {
+      let parsedDetails: Record<string, any> | null = null;
+      if (r.details) {
+        try {
+          parsedDetails = JSON.parse(r.details);
+        } catch {
+          parsedDetails = null;
+        }
+      }
+      return {
+        id: r.id,
+        action: r.action,
+        entity_type: r.entity_type,
+        entity_id: r.entity_id || null,
+        details: parsedDetails,
+        ip_address: r.ip_address || null,
+        timestamp: r.timestamp
+      };
+    });
+  } catch {
+    recent_activity = [];
+  }
+
+  const enrichedStaff = { ...staff, recent_activity };
+  res.json({ staff: enrichedStaff, teacher: enrichedStaff });
 });
 
 // Create Verified Staff Member (Admin / Super Admin direct provisioning)

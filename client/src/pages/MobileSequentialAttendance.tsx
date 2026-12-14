@@ -35,6 +35,7 @@ import {
   OfflineAttendanceMutation
 } from '../api/offlineQueue';
 import { getColomboCivilDate } from '../utils/dateUtils';
+import { canUserManageClassAttendance } from '../utils/authUtils';
 import { useToast } from '../ui/useToast';
 import { LoadingState, EmptyState } from '../ui/mantine';
 import './mobileSequentialAttendance.css';
@@ -273,13 +274,23 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
     return JSON.stringify(attendanceMap) !== initialAttendanceSnapshot;
   }, [attendanceMap, initialAttendanceSnapshot]);
 
+  const selectedClass = useMemo(
+    () => classes.find((c) => Number(c.id) === Number(selectedClassId)) || null,
+    [classes, selectedClassId]
+  );
+
+  const canManageSelectedClass = useMemo(
+    () => canUserManageClassAttendance(user, selectedClassId, selectedClass),
+    [user, selectedClassId, selectedClass]
+  );
+
   const isUnsubmitted = useMemo(() => {
-    if (!selectedClassId || students.length === 0) return false;
+    if (!selectedClassId || students.length === 0 || !canManageSelectedClass) return false;
     if (existingSession?.status !== 'submitted') {
       return hasMarksRecorded;
     }
     return isDirty;
-  }, [selectedClassId, students.length, existingSession?.status, hasMarksRecorded, isDirty]);
+  }, [selectedClassId, students.length, canManageSelectedClass, existingSession?.status, hasMarksRecorded, isDirty]);
 
   // Attempt Leave interceptor
   const handleAttemptLeave = (action: () => void) => {
@@ -376,7 +387,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
 
   // Actions: PRESENT & ABSENT with instant auto-advance
   const handleMarkPresent = useCallback(() => {
-    if (!currentStudent) return;
+    if (!currentStudent || !canManageSelectedClass) return;
 
     setAttendanceMap((prev) => ({
       ...prev,
@@ -392,10 +403,11 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
     } else {
       setViewMode('summary');
     }
-  }, [currentStudent, currentIndex, students.length]);
+  }, [currentStudent, canManageSelectedClass, currentIndex, students.length]);
 
   // Open Absence Reason Modal (Pre-populate with student's current reason if any)
   const handleOpenAbsentModal = useCallback((student: any) => {
+    if (!canManageSelectedClass) return;
     setActiveStudentForAbsence(student);
 
     const rec = attendanceMap[student.student_id];
@@ -417,7 +429,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
     }
 
     setAbsenceModalOpen(true);
-  }, [attendanceMap]);
+  }, [attendanceMap, canManageSelectedClass]);
 
   // Strictly single-selection toggle: clicking reason selects ONLY that reason; clicking it again deselects
   const handleToggleReason = (reasonLabel: string) => {
@@ -484,12 +496,12 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
   };
 
   const handleMarkAbsent = useCallback(() => {
-    if (!currentStudent) return;
+    if (!currentStudent || !canManageSelectedClass) return;
     handleOpenAbsentModal(currentStudent);
-  }, [currentStudent, handleOpenAbsentModal]);
+  }, [currentStudent, canManageSelectedClass, handleOpenAbsentModal]);
 
   const handleClearCurrentStatus = () => {
-    if (!currentStudent) return;
+    if (!currentStudent || !canManageSelectedClass) return;
     setAttendanceMap((prev) => {
       const next = { ...prev };
       delete next[currentStudent.student_id];
@@ -500,6 +512,10 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
   // Save / Submit Handler - returns Promise<boolean>
   const handleSaveAttendance = async (mode: 'draft' | 'submitted'): Promise<boolean> => {
     if (!selectedClassId) return false;
+    if (!canManageSelectedClass) {
+      showError('Read-only oversight: only the assigned class teacher or an administrator can modify this register.');
+      return false;
+    }
 
     if (mode === 'submitted' && counts.unrecorded > 0) {
       showError(`Cannot finalize register. ${counts.unrecorded} student(s) remain unrecorded.`);
@@ -600,7 +616,6 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
     }
   };
 
-  const selectedClass = classes.find((c) => c.id === selectedClassId);
   const progressPercent = students.length > 0 ? (counts.recorded / students.length) * 100 : 0;
 
   const formatDisplayDate = (isoDate: string) => {
@@ -832,7 +847,7 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
                       {currentRecord.status === 'present' ? '✓ MARKED PRESENT' : '✕ MARKED ABSENT'}
                     </span>
                     <div className="msa-status-action-btns">
-                      {currentRecord.status === 'absent' && (
+                      {canManageSelectedClass && currentRecord.status === 'absent' && (
                         <button
                           type="button"
                           className="msa-mini-action-btn msa-mini-action-btn--reason"
@@ -843,15 +858,17 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
                           <span>Reason</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="msa-mini-action-btn msa-mini-action-btn--clear"
-                        onClick={handleClearCurrentStatus}
-                        title="Clear attendance mark"
-                      >
-                        <RotateCcw size={12} />
-                        <span>Clear</span>
-                      </button>
+                      {canManageSelectedClass && (
+                        <button
+                          type="button"
+                          className="msa-mini-action-btn msa-mini-action-btn--clear"
+                          onClick={handleClearCurrentStatus}
+                          title="Clear attendance mark"
+                        >
+                          <RotateCcw size={12} />
+                          <span>Clear</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -877,45 +894,55 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
               )}
 
               {/* ONLY TWO LARGE BUTTONS: PRESENT & ABSENT */}
-              <div className="msa-action-buttons-stack">
-                <button
-                  type="button"
-                  className={`msa-action-btn msa-action-btn--present ${
-                    currentRecord?.status === 'present' ? 'active' : ''
-                  }`}
-                  onClick={handleMarkPresent}
-                  aria-label={`Mark ${currentStudent.calling_name || 'student'} Present`}
-                >
-                  <div className="msa-action-icon-circle">
-                    <Check size={26} strokeWidth={3} />
-                  </div>
-                  <div className="msa-action-content">
-                    <span className="msa-action-title">PRESENT</span>
-                    <span className="msa-action-subtitle">Tap to mark present</span>
-                  </div>
-                </button>
+              {canManageSelectedClass ? (
+                <>
+                  <div className="msa-action-buttons-stack">
+                    <button
+                      type="button"
+                      className={`msa-action-btn msa-action-btn--present ${
+                        currentRecord?.status === 'present' ? 'active' : ''
+                      }`}
+                      onClick={handleMarkPresent}
+                      aria-label={`Mark ${currentStudent.calling_name || 'student'} Present`}
+                    >
+                      <div className="msa-action-icon-circle">
+                        <Check size={26} strokeWidth={3} />
+                      </div>
+                      <div className="msa-action-content">
+                        <span className="msa-action-title">PRESENT</span>
+                        <span className="msa-action-subtitle">Tap to mark present</span>
+                      </div>
+                    </button>
 
-                <button
-                  type="button"
-                  className={`msa-action-btn msa-action-btn--absent ${
-                    currentRecord?.status === 'absent' ? 'active' : ''
-                  }`}
-                  onClick={handleMarkAbsent}
-                  aria-label={`Mark ${currentStudent.calling_name || 'student'} Absent`}
-                >
-                  <div className="msa-action-icon-circle">
-                    <X size={26} strokeWidth={3} />
+                    <button
+                      type="button"
+                      className={`msa-action-btn msa-action-btn--absent ${
+                        currentRecord?.status === 'absent' ? 'active' : ''
+                      }`}
+                      onClick={handleMarkAbsent}
+                      aria-label={`Mark ${currentStudent.calling_name || 'student'} Absent`}
+                    >
+                      <div className="msa-action-icon-circle">
+                        <X size={26} strokeWidth={3} />
+                      </div>
+                      <div className="msa-action-content">
+                        <span className="msa-action-title">ABSENT</span>
+                        <span className="msa-action-subtitle">Tap to mark absent</span>
+                      </div>
+                    </button>
                   </div>
-                  <div className="msa-action-content">
-                    <span className="msa-action-title">ABSENT</span>
-                    <span className="msa-action-subtitle">Tap to mark absent</span>
-                  </div>
-                </button>
-              </div>
 
-              <p className="msa-instruction-text">
-                Select a status to continue roll call
-              </p>
+                  <p className="msa-instruction-text">
+                    Select a status to continue roll call
+                  </p>
+                </>
+              ) : (
+                <Box mt="sm" p="sm" style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', textAlign: 'center' }}>
+                  <Text size="xs" fw={600} c="dimmed">
+                    Read-Only Oversight View — Use arrows below to review pupils
+                  </Text>
+                </Box>
+              )}
             </div>
           )}
 
@@ -1082,35 +1109,43 @@ export const MobileSequentialAttendance: React.FC<Props> = ({
             )}
 
             {/* Final Submission Bar */}
-            <div className="msa-final-actions-bar">
-              <Button
-                variant="default"
-                size="md"
-                leftSection={<Save size={16} />}
-                onClick={() => handleSaveAttendance('draft')}
-                loading={saving}
-                className="msa-summary-action-btn"
-              >
-                Save Draft
-              </Button>
+            {canManageSelectedClass ? (
+              <div className="msa-final-actions-bar">
+                <Button
+                  variant="default"
+                  size="md"
+                  leftSection={<Save size={16} />}
+                  onClick={() => handleSaveAttendance('draft')}
+                  loading={saving}
+                  className="msa-summary-action-btn"
+                >
+                  Save Draft
+                </Button>
 
-              <Button
-                color="blue"
-                size="md"
-                leftSection={<Send size={16} />}
-                onClick={async () => {
-                  const success = await handleSaveAttendance('submitted');
-                  if (success) {
-                    onBackToClasses?.();
-                  }
-                }}
-                loading={saving}
-                disabled={saving || counts.unrecorded > 0}
-                className="msa-summary-action-btn"
-              >
-                Submit Register
-              </Button>
-            </div>
+                <Button
+                  color="blue"
+                  size="md"
+                  leftSection={<Send size={16} />}
+                  onClick={async () => {
+                    const success = await handleSaveAttendance('submitted');
+                    if (success) {
+                      onBackToClasses?.();
+                    }
+                  }}
+                  loading={saving}
+                  disabled={saving || counts.unrecorded > 0}
+                  className="msa-summary-action-btn"
+                >
+                  Submit Register
+                </Button>
+              </div>
+            ) : (
+              <Box mt="md" p="sm" style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', textAlign: 'center' }}>
+                <Text size="xs" fw={600} c="dimmed">
+                  Read-Only Oversight View — Only the assigned class teacher or an administrator can save or submit this register.
+                </Text>
+              </Box>
+            )}
           </div>
         </main>
       )}

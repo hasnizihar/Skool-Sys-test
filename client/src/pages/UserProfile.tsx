@@ -5,25 +5,15 @@ import {
   Key,
   Mail,
   Phone,
-  IdCard,
   School,
   Layers,
   CheckCircle2,
   Lock,
   RotateCcw,
   Save,
-  Clock,
-  Wifi,
-  Calendar,
-  CalendarDays,
   ArrowRight,
-  GraduationCap,
-  Briefcase,
-  MapPin,
-  HeartPulse,
   History,
-  BookOpen,
-  AlertCircle
+  BookOpen
 } from 'lucide-react';
 import {
   Tabs,
@@ -43,7 +33,6 @@ import {
   LoadingOverlay,
   List,
   ThemeIcon,
-  Alert,
   Table
 } from '@mantine/core';
 import { useForm, isNotEmpty, isEmail, matchesField } from '@mantine/form';
@@ -57,8 +46,6 @@ import {
   getRoleDisplayLabel,
   cleanStaffDisplayName
 } from '../utils/authUtils';
-import { getColomboCivilDate } from '../utils/dateUtils';
-import { SCHOOL_PROFILE } from '../config/schoolConfig';
 
 interface UserProfileProps {
   user: any;
@@ -114,13 +101,6 @@ function extractProfileFormValues(userObj: any) {
   return {
     full_name: cleanStaffDisplayName(userObj?.full_name) || '',
     phone_number: sp.phone_number || '',
-    designation: sp.designation || '',
-    qualifications: sp.qualifications || '',
-    joined_date: sp.joined_date || '',
-    date_of_birth: sp.date_of_birth || '',
-    address: sp.address || '',
-    emergency_contact_name: sp.emergency_contact_name || '',
-    emergency_contact_phone: sp.emergency_contact_phone || '',
     description: sp.description || ''
   };
 }
@@ -144,14 +124,14 @@ export const UserProfile: React.FC<UserProfileProps> = ({
     const requested = sessionStorage.getItem('skoolsys_profile_subtab');
     if (requested) {
       sessionStorage.removeItem('skoolsys_profile_subtab');
-      if (['details', 'security', 'responsibilities', 'session'].includes(requested)) {
+      if (requested === 'session') return 'responsibilities';
+      if (['details', 'security', 'responsibilities'].includes(requested)) {
         return requested;
       }
     }
     return 'details';
   });
   const [freshUser, setFreshUser] = useState<any>(user);
-  const [schoolName, setSchoolName] = useState<string>(SCHOOL_PROFILE.name);
   const [loadingFresh, setLoadingFresh] = useState<boolean>(false);
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
   const [savingEmail, setSavingEmail] = useState<boolean>(false);
@@ -180,13 +160,7 @@ export const UserProfile: React.FC<UserProfileProps> = ({
     initialValues: extractProfileFormValues(freshUser),
     validate: {
       full_name: isNotEmpty('Full name is required'),
-      phone_number: validateOptionalPhone,
-      emergency_contact_phone: validateOptionalPhone,
-      date_of_birth: (val) => {
-        if (!val || !val.trim()) return null;
-        if (val > getColomboCivilDate()) return 'Date of birth cannot be in the future';
-        return null;
-      }
+      phone_number: validateOptionalPhone
     }
   });
 
@@ -261,25 +235,26 @@ export const UserProfile: React.FC<UserProfileProps> = ({
 
     const handleSubTabEvent = (evt: Event) => {
       const target = (evt as CustomEvent<string>).detail;
-      if (['details', 'security', 'responsibilities', 'session'].includes(target)) {
+      if (target === 'session') {
+        setActiveTab('responsibilities');
+      } else if (['details', 'security', 'responsibilities'].includes(target)) {
         setActiveTab(target);
       }
     };
     window.addEventListener('skoolsys:profile-tab', handleSubTabEvent);
 
-    Promise.allSettled([api.getMe(), api.getSchoolProfile()]).then(([meResult, schoolResult]) => {
-      if (!active) return;
-      if (meResult.status === 'fulfilled' && meResult.value?.user) {
-        const u = meResult.value.user;
+    api.getMe()
+      .then((res) => {
+        if (!active || !res?.user) return;
+        const u = res.user;
         setFreshUser(u);
         profileFormRef.current.setValues(extractProfileFormValues(u));
         profileFormRef.current.resetDirty();
         onUpdateUserRef.current?.(u);
-      }
-      if (schoolResult.status === 'fulfilled' && schoolResult.value?.profile?.school_name_en) {
-        setSchoolName(schoolResult.value.profile.school_name_en);
-      }
-    });
+      })
+      .catch(() => {
+        // Fallback to cached user session
+      });
 
     return () => {
       active = false;
@@ -293,7 +268,7 @@ export const UserProfile: React.FC<UserProfileProps> = ({
       const res = await api.getMe();
       if (res?.user) {
         syncUserState(res.user);
-        toast.showSuccess('Profile and meta dates refreshed.');
+        toast.showSuccess('Profile refreshed.');
       }
     } catch (err: any) {
       toast.showError(err.message || 'Could not refresh profile data.');
@@ -308,18 +283,11 @@ export const UserProfile: React.FC<UserProfileProps> = ({
       const res = await api.updateMyProfile({
         full_name: values.full_name.trim(),
         phone_number: values.phone_number.trim() || null,
-        designation: values.designation.trim() || null,
-        qualifications: values.qualifications.trim() || null,
-        joined_date: values.joined_date.trim() || null,
-        date_of_birth: values.date_of_birth.trim() || null,
-        address: values.address.trim() || null,
-        emergency_contact_name: values.emergency_contact_name.trim() || null,
-        emergency_contact_phone: values.emergency_contact_phone.trim() || null,
         description: values.description.trim() || null
       });
       if (res?.success && res?.user) {
         syncUserState(res.user, res.token);
-        toast.showSuccess('Personal profile and staff metadata saved.');
+        toast.showSuccess('Profile updated successfully.');
       }
     } catch (err: any) {
       toast.showError(err.message || 'Failed to update profile.');
@@ -374,38 +342,22 @@ export const UserProfile: React.FC<UserProfileProps> = ({
   const assignmentHistoryList = freshUser?.assignment_history || [];
   const recentActivityList = freshUser?.recent_activity || [];
 
-  const memberSince = formatCivilDateDisplay(freshUser?.created_at, '2026 Academic Session');
-
   const metaDateCards = [
     {
       label: 'Account Created',
-      value: formatMetaTimestamp(freshUser?.created_at),
-      sub: 'Initial registration'
-    },
-    {
-      label: 'Account Verified',
-      value: freshUser?.verified_at ? formatMetaTimestamp(freshUser.verified_at) : 'Pre-verified',
-      sub: freshUser?.verified_by_name ? `By ${freshUser.verified_by_name}` : 'System record'
+      value: formatMetaTimestamp(freshUser?.created_at)
     },
     {
       label: 'Last Sign-In',
-      value: formatMetaTimestamp(freshUser?.last_login_at, 'Active session'),
-      sub: 'Colombo time (UTC+5:30)'
-    },
-    {
-      label: 'Profile Updated',
-      value: formatMetaTimestamp(freshUser?.staff_profile?.updated_at, 'Not updated yet'),
-      sub: 'Contact & bio metadata'
+      value: formatMetaTimestamp(freshUser?.last_login_at, 'Active session')
     },
     {
       label: 'Password Changed',
-      value: formatMetaTimestamp(freshUser?.password_changed_at, 'Initial credential'),
-      sub: freshUser?.must_change_password ? 'Reset required' : 'User credential active'
+      value: formatMetaTimestamp(freshUser?.password_changed_at, 'Initial credential')
     },
     {
       label: 'Email Updated',
-      value: formatMetaTimestamp(freshUser?.email_updated_at, 'Unchanged'),
-      sub: freshUser?.email || ''
+      value: formatMetaTimestamp(freshUser?.email_updated_at, 'Unchanged')
     }
   ];
 
@@ -426,233 +378,131 @@ export const UserProfile: React.FC<UserProfileProps> = ({
   return (
     <PageContainer>
       <div style={{ paddingBottom: '2.5rem' }}>
-        {/* Profile Hero Banner */}
-        <Paper
-          withBorder
-          p="xl"
-          radius="md"
-          mb="md"
-          style={{
-            background: 'linear-gradient(135deg, #1e3a8a 0%, #1e293b 100%)',
-            color: '#ffffff',
-            position: 'relative',
-            overflow: 'hidden'
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              right: '-30px',
-              bottom: '-30px',
-              opacity: 0.08,
-              pointerEvents: 'none'
-            }}
-          >
-            <School size={220} color="#ffffff" />
-          </div>
+        {/* Clean White Profile Header & Login Meta Summary */}
+        <Paper withBorder p="lg" radius="lg" shadow="xs" mb="lg">
+          <Group justify="space-between" align="center" wrap="wrap" gap="md">
+            <Group gap="md" align="center" wrap="wrap">
+              <div
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: '50%',
+                  backgroundColor: '#1e3a8a',
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '1.25rem',
+                  fontWeight: 700,
+                  flexShrink: 0
+                }}
+              >
+                {userInitial}
+              </div>
 
-          <Group align="center" gap="lg" wrap="wrap">
-            <div
-              style={{
-                width: '76px',
-                height: '76px',
-                borderRadius: '50%',
-                backgroundColor: 'rgba(255, 255, 255, 0.2)',
-                border: '3px solid rgba(255, 255, 255, 0.4)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: '2rem',
-                fontWeight: 700,
-                color: '#ffffff',
-                boxShadow: '0 4px 12px rgba(0, 0, 0, 0.2)'
-              }}
-            >
-              {userInitial}
-            </div>
-
-            <div style={{ flex: 1, minWidth: '220px' }}>
-              <Group gap="xs" mb={4} wrap="wrap">
-                <Title order={2} style={{ color: '#ffffff', margin: 0, fontWeight: 700 }}>
-                  {cleanFullName}
-                </Title>
-                <Badge color="green" variant="filled" size="sm" leftSection={<CheckCircle2 size={12} />}>
-                  {freshUser?.is_active ? 'Active Staff' : 'Inactive'}
-                </Badge>
-                {freshUser?.staff_profile?.designation && (
-                  <Badge color="blue" variant="light" size="sm">
-                    {freshUser.staff_profile.designation}
+              <div>
+                <Group gap="xs" wrap="wrap" align="center">
+                  <Title order={3} style={{ margin: 0, fontWeight: 700 }}>
+                    {cleanFullName}
+                  </Title>
+                  <Badge color={freshUser?.is_active ? 'green' : 'red'} variant="light" size="sm">
+                    {freshUser?.is_active ? 'Active Staff' : 'Inactive'}
                   </Badge>
-                )}
-              </Group>
-
-              <Text size="sm" style={{ color: '#cbd5e1' }} mb="xs">
-                {roleDisplay} • {schoolName}
-              </Text>
-
-              <Group gap="sm" wrap="wrap">
-                <Badge
-                  variant="outline"
-                  color="gray"
-                  size="sm"
-                  style={{ color: '#e2e8f0', borderColor: 'rgba(255, 255, 255, 0.3)' }}
-                  leftSection={<IdCard size={12} />}
-                >
-                  {freshUser?.staff_profile?.staff_id || `@${freshUser?.username}`}
-                </Badge>
-                <Badge
-                  variant="outline"
-                  color="gray"
-                  size="sm"
-                  style={{ color: '#e2e8f0', borderColor: 'rgba(255, 255, 255, 0.3)' }}
-                  leftSection={<Mail size={12} />}
-                >
-                  {freshUser?.email}
-                </Badge>
-                <Badge
-                  variant="outline"
-                  color="gray"
-                  size="sm"
-                  style={{ color: '#e2e8f0', borderColor: 'rgba(255, 255, 255, 0.3)' }}
-                  leftSection={<Calendar size={12} />}
-                >
-                  Member since {memberSince}
-                </Badge>
-                {freshUser?.staff_profile?.joined_date && (
-                  <Badge
-                    variant="outline"
-                    color="gray"
-                    size="sm"
-                    style={{ color: '#e2e8f0', borderColor: 'rgba(255, 255, 255, 0.3)' }}
-                    leftSection={<Briefcase size={12} />}
-                  >
-                    Joined School: {formatCivilDateDisplay(freshUser.staff_profile.joined_date)}
+                  <Badge color="indigo" variant="light" size="sm">
+                    {roleDisplay}
                   </Badge>
-                )}
-              </Group>
-            </div>
-          </Group>
-        </Paper>
-
-        {/* Meta Dates Lifecycle Strip */}
-        <Paper withBorder p="md" radius="md" mb="xl">
-          <Group justify="space-between" mb="sm">
-            <Group gap="xs">
-              <Clock size={16} color="var(--primary)" />
-              <Text fw={600} size="sm">
-                Account & Staff Meta Dates
-              </Text>
+                </Group>
+                <Text size="sm" c="dimmed" mt={2}>
+                  {freshUser?.staff_profile?.staff_id || freshUser?.username} &middot; {freshUser?.email}
+                </Text>
+              </div>
             </Group>
+
             <Button
-              variant="subtle"
+              variant="default"
               size="xs"
               leftSection={<RotateCcw size={13} />}
               onClick={handleReloadProfile}
               loading={loadingFresh}
             >
-              Refresh Metadata
+              Refresh
             </Button>
           </Group>
-          <SimpleGrid cols={{ base: 2, sm: 3, lg: 6 }} spacing="sm">
+
+          <Divider my="md" />
+
+          <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
             {metaDateCards.map((card) => (
-              <Paper
-                key={card.label}
-                withBorder
-                p="xs"
-                radius="sm"
-                style={{ backgroundColor: 'var(--bg-subtle)' }}
-              >
+              <div key={card.label}>
                 <Text size="xs" c="dimmed" fw={600}>
                   {card.label}
                 </Text>
-                <Text size="xs" fw={700} mt={2} lineClamp={1} title={card.value}>
+                <Text size="xs" fw={600} mt={2} lineClamp={1} title={card.value}>
                   {card.value}
                 </Text>
-                <Text size="xs" c="dimmed" lineClamp={1} title={card.sub}>
-                  {card.sub}
-                </Text>
-              </Paper>
+              </div>
             ))}
           </SimpleGrid>
         </Paper>
 
         {/* Profile Navigation Tabs */}
         <Tabs value={activeTab} onChange={setActiveTab} variant="outline" radius="md">
-          <Tabs.List style={{ marginBottom: '1.5rem', backgroundColor: 'var(--bg-surface, #fff)' }}>
+          <Tabs.List style={{ marginBottom: '1.25rem', backgroundColor: 'var(--bg-surface, #fff)' }}>
             <Tabs.Tab value="details" leftSection={<User size={16} />}>
-              Personal & Staff Metadata
+              Profile &amp; Contact
             </Tabs.Tab>
             <Tabs.Tab value="security" leftSection={<Key size={16} />}>
-              Email & Password Security
+              Email &amp; Password Security
             </Tabs.Tab>
             <Tabs.Tab value="responsibilities" leftSection={<Layers size={16} />}>
-              Assignments & History
-            </Tabs.Tab>
-            <Tabs.Tab value="session" leftSection={<Shield size={16} />}>
-              Session & Activity Log
+              Assignments &amp; Past Activity
             </Tabs.Tab>
           </Tabs.List>
 
           {/* ================================================================ */}
-          {/* TAB 1: PERSONAL & STAFF METADATA                                 */}
+          {/* TAB 1: PROFILE & CONTACT DETAILS                                 */}
           {/* ================================================================ */}
           <Tabs.Panel value="details">
             <Paper p="lg" radius="md" withBorder style={{ position: 'relative' }}>
               <LoadingOverlay visible={loadingFresh || savingProfile} />
 
               <form onSubmit={profileForm.onSubmit(handleSaveProfile)}>
-                <Stack gap="lg">
+                <Stack gap="md">
                   <div>
                     <Text fw={600} size="md">
-                      Staff Profile, Contacts & Institutional Dates
+                      Staff Details
                     </Text>
                     <Text size="xs" c="dimmed">
-                      Update your official faculty name, academic credentials, contact details, and service dates.
-                      To change your login email or password, use the Email & Password Security tab.
+                      Update your display name, contact phone number, or role description. Use Email &amp; Password Security to change login credentials.
                     </Text>
                   </div>
                   <Divider />
 
-                  {/* Locked Institutional Identity Read-Only Card */}
-                  <Paper withBorder p="md" radius="sm" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                    <Text fw={600} size="xs" c="dimmed" mb="xs">
-                      Institutional Identity (Managed by School Administration)
-                    </Text>
-                    <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} spacing="sm">
-                      <TextInput
-                        label="Staff ID"
-                        value={freshUser?.staff_profile?.staff_id || freshUser?.username || '—'}
-                        disabled
-                        size="xs"
-                        leftSection={<IdCard size={13} />}
-                      />
-                      <TextInput
-                        label="Login Username"
-                        value={`@${freshUser?.username || ''}`}
-                        disabled
-                        size="xs"
-                        leftSection={<User size={13} />}
-                      />
-                      <TextInput
-                        label="System Role"
-                        value={roleDisplay}
-                        disabled
-                        size="xs"
-                        leftSection={<School size={13} />}
-                      />
-                      <TextInput
-                        label="Account Status"
-                        value={freshUser?.is_active ? 'Verified • Active' : 'Inactive / Suspended'}
-                        disabled
-                        size="xs"
-                      />
+                  {/* Read-Only Account Identity Row */}
+                  <Paper withBorder p="sm" radius="sm" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                    <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
+                      <div>
+                        <Text size="xs" c="dimmed" fw={600}>Staff ID</Text>
+                        <Text size="sm" fw={600}>{freshUser?.staff_profile?.staff_id || freshUser?.username || '—'}</Text>
+                      </div>
+                      <div>
+                        <Text size="xs" c="dimmed" fw={600}>Login Username</Text>
+                        <Text size="sm">@{freshUser?.username || '—'}</Text>
+                      </div>
+                      <div>
+                        <Text size="xs" c="dimmed" fw={600}>System Role</Text>
+                        <Text size="sm">{roleDisplay}</Text>
+                      </div>
+                      <div>
+                        <Text size="xs" c="dimmed" fw={600}>Account Status</Text>
+                        <Text size="sm">{freshUser?.is_active ? 'Verified · Active' : 'Suspended'}</Text>
+                      </div>
                     </SimpleGrid>
                   </Paper>
 
                   <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
                     <TextInput
-                      label="Full Faculty Name"
-                      description="Official name appearing on academic registers and reports"
+                      label="Full Name"
                       placeholder="e.g. Mr. A. L. M. Sabry"
                       required
                       leftSection={<User size={14} />}
@@ -661,88 +511,23 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                     />
 
                     <TextInput
-                      label="Contact Phone Number"
-                      description="Primary school or mobile phone number"
+                      label="Phone Number"
                       placeholder="+94 77 000 0000"
                       leftSection={<Phone size={14} />}
                       key={profileForm.key('phone_number')}
                       {...profileForm.getInputProps('phone_number')}
                     />
-
-                    <TextInput
-                      label="Designation / Service Grade"
-                      description="Official post or Sri Lanka Teachers Service grade"
-                      placeholder="e.g. Senior Teacher (SLTS 2-I)"
-                      leftSection={<Briefcase size={14} />}
-                      key={profileForm.key('designation')}
-                      {...profileForm.getInputProps('designation')}
-                    />
-
-                    <TextInput
-                      label="Academic & Professional Qualifications"
-                      description="Degrees, diplomas, or specialized training"
-                      placeholder="e.g. B.Sc. (Hons) Mathematics, PGDE"
-                      leftSection={<GraduationCap size={14} />}
-                      key={profileForm.key('qualifications')}
-                      {...profileForm.getInputProps('qualifications')}
-                    />
-
-                    <TextInput
-                      label="School Joining / Appointment Date"
-                      description="Date appointed or joined this school"
-                      type="date"
-                      leftSection={<CalendarDays size={14} />}
-                      key={profileForm.key('joined_date')}
-                      {...profileForm.getInputProps('joined_date')}
-                    />
-
-                    <TextInput
-                      label="Date of Birth"
-                      description="Personal staff record metadata"
-                      type="date"
-                      leftSection={<Calendar size={14} />}
-                      key={profileForm.key('date_of_birth')}
-                      {...profileForm.getInputProps('date_of_birth')}
-                    />
-
-                    <TextInput
-                      label="Emergency Contact Person"
-                      description="Next-of-kin or emergency contact name"
-                      placeholder="e.g. Spouse / Guardian Name"
-                      leftSection={<HeartPulse size={14} />}
-                      key={profileForm.key('emergency_contact_name')}
-                      {...profileForm.getInputProps('emergency_contact_name')}
-                    />
-
-                    <TextInput
-                      label="Emergency Contact Phone"
-                      description="7–15 digit reachable emergency contact number"
-                      placeholder="+94 71 000 0000"
-                      leftSection={<Phone size={14} />}
-                      key={profileForm.key('emergency_contact_phone')}
-                      {...profileForm.getInputProps('emergency_contact_phone')}
-                    />
                   </SimpleGrid>
 
-                  <TextInput
-                    label="Residential Address"
-                    description="Current correspondence or home address"
-                    placeholder="Street, town / division, district"
-                    leftSection={<MapPin size={14} />}
-                    key={profileForm.key('address')}
-                    {...profileForm.getInputProps('address')}
-                  />
-
                   <Textarea
-                    label="Role & Responsibilities Description"
-                    description="Additional notes regarding your teaching subjects, clubs, or section duties"
-                    placeholder="e.g. Mathematics Teacher & Debate Society In-Charge"
+                    label="Description / Responsibilities"
+                    placeholder="e.g. Grade 8-A Class Teacher & Debate Society In-Charge"
                     minRows={2}
                     key={profileForm.key('description')}
                     {...profileForm.getInputProps('description')}
                   />
 
-                  <Group justify="flex-end" mt="md">
+                  <Group justify="flex-end" mt="xs">
                     <Button
                       variant="default"
                       size="sm"
@@ -758,7 +543,7 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                       leftSection={<Save size={16} />}
                       loading={savingProfile}
                     >
-                      Save Profile & Metadata
+                      Save Profile
                     </Button>
                   </Group>
                 </Stack>
@@ -790,13 +575,6 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                       </Badge>
                     </Group>
                     <Divider />
-
-                    <Alert icon={<AlertCircle size={16} />} color="blue" variant="light">
-                      <Text size="xs">
-                        Changing your email updates your primary login identifier and automatically rotates your session
-                        token on other devices. Password verification is required to prevent unauthorized changes.
-                      </Text>
-                    </Alert>
 
                     <SimpleGrid cols={{ base: 1, md: 3 }} spacing="md">
                       <TextInput
@@ -1009,12 +787,9 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                       Section Head Academic Supervision
                     </Text>
                     <Badge color="grape" variant="light" size="sm">
-                      Section Head
+                      Sectional Head
                     </Badge>
                   </Group>
-                  <Text size="xs" c="dimmed" mb="md">
-                    You have supervisory access to assigned school sections and the live Section Walkthrough monitoring tool.
-                  </Text>
 
                   {assignedSectionsList.length > 0 ? (
                     <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
@@ -1103,9 +878,14 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                       size="xs"
                       color="green"
                       rightSection={<ArrowRight size={14} />}
-                      onClick={() => onNavigate?.('mobile-attendance')}
+                      onClick={() => {
+                        if (assignedClassesList.length > 0) {
+                          sessionStorage.setItem('skoolsys_target_attendance_class', String(assignedClassesList[0].id));
+                        }
+                        onNavigate?.('mobile-attendance');
+                      }}
                     >
-                      Open Mobile Roll-Call
+                      Start Roll-Call
                     </Button>
                   </Group>
                 </Card>
@@ -1164,72 +944,16 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                   </Text>
                 )}
               </Card>
-            </Stack>
-          </Tabs.Panel>
 
-          {/* ================================================================ */}
-          {/* TAB 4: SESSION, SYNC & PERSONAL ACTIVITY LOG                     */}
-          {/* ================================================================ */}
-          <Tabs.Panel value="session">
-            <Stack gap="lg">
-              <Paper p="lg" radius="md" withBorder>
-                <Stack gap="md">
-                  <div>
-                    <Text fw={600} size="md">
-                      Device Session & Offline Sync Status
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      Information about your active browser session on the school network.
-                    </Text>
-                  </div>
-                  <Divider />
-
-                  <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
-                    <Card withBorder padding="md" radius="sm">
-                      <Group gap="xs" mb="xs">
-                        <Wifi size={16} color="#2563eb" />
-                        <Text fw={600} size="xs">
-                          Network Connectivity
-                        </Text>
-                      </Group>
-                      <Text size="sm" fw={600} c={navigator.onLine ? 'green' : 'red'}>
-                        {navigator.onLine ? 'Connected to School Network' : 'Working in Offline Mode'}
-                      </Text>
-                      <Text size="xs" c="dimmed" mt={4}>
-                        {navigator.onLine
-                          ? 'All profile and attendance updates synchronize directly with the school server.'
-                          : 'Local attendance mutations are stored in IndexedDB and will sync upon reconnecting.'}
-                      </Text>
-                    </Card>
-
-                    <Card withBorder padding="md" radius="sm">
-                      <Group gap="xs" mb="xs">
-                        <Clock size={16} color="#059669" />
-                        <Text fw={600} size="xs">
-                          Session Security Token
-                        </Text>
-                      </Group>
-                      <Text size="sm" fw={600}>
-                        Token Version: v{freshUser?.token_version || 1}
-                      </Text>
-                      <Text size="xs" c="dimmed" mt={4}>
-                        Token version increments automatically whenever you sign out or update your email or password.
-                      </Text>
-                    </Card>
-                  </SimpleGrid>
-                </Stack>
-              </Paper>
-
+              {/* Past Activity */}
               <Paper p="lg" radius="md" withBorder>
                 <Group justify="space-between" mb="sm">
-                  <div>
-                    <Text fw={600} size="md">
-                      Recent Account & Security Activity
+                  <Group gap="xs">
+                    <History size={16} color="#2563eb" />
+                    <Text fw={600} size="sm">
+                      Past Activity
                     </Text>
-                    <Text size="xs" c="dimmed">
-                      Your latest sign-ins, profile updates, email changes, and credential changes.
-                    </Text>
-                  </div>
+                  </Group>
                   <Badge color="blue" variant="light" size="sm">
                     Latest {recentActivityList.length} events
                   </Badge>
@@ -1241,7 +965,7 @@ export const UserProfile: React.FC<UserProfileProps> = ({
                     <Table striped highlightOnHover verticalSpacing="xs">
                       <Table.Thead>
                         <Table.Tr>
-                          <Table.Th>Date & Time</Table.Th>
+                          <Table.Th>Date &amp; Time</Table.Th>
                           <Table.Th>Event</Table.Th>
                           <Table.Th>Summary</Table.Th>
                           <Table.Th>IP Address</Table.Th>

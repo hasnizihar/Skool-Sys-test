@@ -132,6 +132,7 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
     assert.equal(data.teacher.full_name, 'Section Head Senior');
     assert.ok(Array.isArray(data.teacher.assigned_sections));
     assert.ok(Array.isArray(data.teacher.assigned_classes));
+    assert.ok(Array.isArray(data.teacher.recent_activity));
   });
 
   it('3. Principal can create a new teacher with validation', async () => {
@@ -477,5 +478,22 @@ describe('Phase 4: Teacher Management, Bulk Import, Role Management & Dashboard 
     const hr = data.homeroom_classes.find((c: any) => c.id === classBId);
     assert.ok(hr, 'Class B should appear in homeroom_classes for dual-role teacher');
     assert.equal(hr.is_submitted, false, 'Class B attendance should be unsubmitted');
+    assert.equal(typeof hr.present_count, 'number');
+    assert.equal(typeof hr.absent_count, 'number');
+
+    // Dual-role Section Head can view Daily & Monthly Attendance Reports for both managed section and homeroom class
+    const dailyRes = await server.request(`/api/attendance/reports/daily?date=${today}`, {
+      headers: { Authorization: `Bearer ${sectionHeadToken}` }
+    });
+    assert.equal(dailyRes.status, 200);
+    const dailyClassIds = (await dailyRes.json()).classes.map((c: any) => c.class_id);
+    assert.ok(dailyClassIds.includes(classAId), 'Daily report must include managed section class');
+    assert.ok(dailyClassIds.includes(classBId), 'Daily report must include dual-role homeroom class');
+
+    const monthlyRes = await server.request(`/api/attendance/reports/monthly?classId=${classBId}&year=2026&month=11`, {
+      headers: { Authorization: `Bearer ${sectionHeadToken}` }
+    });
+    assert.equal(monthlyRes.status, 200);
+    assert.equal((await monthlyRes.json()).classId, classBId);
   });
 });

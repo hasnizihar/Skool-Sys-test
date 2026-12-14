@@ -1,5 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { setupIsolatedTestDb, teardownIsolatedTestDb, TestFixtureData } from './helpers/testDb.js';
 import { startTestServer, TestServerInstance } from './helpers/testServer.js';
 import { closeDatabase } from '../src/db/database.js';
@@ -342,5 +343,173 @@ describe('Yearly School Calendar Override API & Period Context Tests', () => {
     assert.ok(payload.data);
     assert.ok(Array.isArray(payload.data.school_calendar_overrides));
     assert.equal(payload.data.school_calendar_overrides.length, 3); // The 3 exam days created in test 4
+  });
+
+  it('7. Template endpoint serves valid CSV for admins and blocks non-admins with 403', async () => {
+    const teacherRes = await server.request('/api/admin/settings/calendar/template', {
+      headers: { Authorization: `Bearer ${teacherToken}` }
+    });
+    assert.equal(teacherRes.status, 403);
+
+    const adminRes = await server.request('/api/admin/settings/calendar/template', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(adminRes.status, 200);
+    assert.ok((adminRes.headers.get('content-type') || '').includes('text/csv'));
+    const csvBody = await adminRes.text();
+    assert.ok(csvBody.includes('start_date,end_date,day_type,title'));
+    assert.ok(csvBody.includes('Thai Pongal Holiday'));
+  });
+
+  it('8. Bulk CSV import validates preview rows, supports overwrite policy, and commits atomically', async () => {
+    // Non-admin blocked
+    const forbiddenRes = await server.request('/api/admin/settings/calendar/import', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${teacherToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ csvData: 'start_date,day_type,title\n2026-07-01,holiday,Mid Break', mode: 'preview' })
+    });
+    assert.equal(forbiddenRes.status, 403);
+
+    // CSV with UTF-8 BOM, valid single day, range expansion, existing date (2026-08-10), in-CSV duplicate, and invalid row
+    const sampleCsv = [
+      '\uFEFFstart_date,end_date,day_type,title,description,is_school_day,timetable_day_override',
+      '2026-07-06,,holiday,Esala Holiday,Public holiday,0,',
+      '2026-07-20,2026-07-21,special_saturday,Weekend Lab Sessions,Runs Monday timetable,yes,monday',
+      '2026-08-10,,exam,Updated Exam Day 1,Overwritten via CSV,1,',
+      '2026-07-06,,holiday,Duplicate In Same CSV,Should flag duplicate,0,',
+      '2026-99-99,,invalid_type,Bad Row,,1,'
+    ].join('\n');
+
+    // Preview with overwriteExisting = false -> 2026-08-10 shows duplicate
+    const skipPreviewRes = await server.request('/api/admin/settings/calendar/import', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ csvData: sampleCsv, mode: 'preview', overwriteExisting: false })
+    });
+    assert.equal(skipPreviewRes.status, 200);
+    const skipPreview = await skipPreviewRes.json();
+    assert.equal(skipPreview.totalRows, 5);
+    assert.equal(skipPreview.validCount, 2);
+    assert.equal(skipPreview.duplicateCount, 2); // 2026-08-10 existing + duplicate 2026-07-06
+    assert.equal(skipPreview.invalidCount, 1);
+    assert.equal(skipPreview.eligibleCount, 2);
+
+    // Preview with overwriteExisting = true -> 2026-08-10 shows overwrite
+    const overwritePreviewRes = await server.request('/api/admin/settings/calendar/import', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ csvData: sampleCsv, mode: 'preview', overwriteExisting: true })
+    });
+    assert.equal(overwritePreviewRes.status, 200);
+    const overwritePreview = await overwritePreviewRes.json();
+    assert.equal(overwritePreview.validCount, 2);
+    assert.equal(overwritePreview.overwriteCount, 1);
+    assert.equal(overwritePreview.duplicateCount, 1);
+    assert.equal(overwritePreview.invalidCount, 1);
+    assert.equal(overwritePreview.eligibleCount, 3);
+    assert.equal(overwritePreview.totalExpandedDates, 4);
+
+    // Commit eligible rows atomically
+    const commitRes = await server.request('/api/admin/settings/calendar/import', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ csvData: sampleCsv, mode: 'commit', overwriteExisting: true })
+    });
+    assert.equal(commitRes.status, 201);
+    const commitData = await commitRes.json();
+    assert.equal(commitData.success, true);
+    assert.equal(commitData.importedRows, 3);
+    assert.equal(commitData.savedCount, 4);
+
+    // Confirm persisted values + timetable resolution on imported rows
+    const julHolidayCtx = resolveActivePeriodContext('2026-07-06', undefined, '08:45');
+    assert.equal(julHolidayCtx.state, 'holiday');
+    assert.equal(julHolidayCtx.calendarOverride?.title, 'Esala Holiday');
+
+    const dateRes = await server.request('/api/admin/settings/calendar/date/2026-08-10', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const dateJson = await dateRes.json();
+    assert.equal(dateJson.override.title, 'Updated Exam Day 1');
+  });
+
+  it('9. On Exam Days, student attendance remains active while classroom status recording is disabled', async () => {
+    // 2026-08-10 was imported as an exam_day in test 8 (Monday)
+    const examCtx = resolveActivePeriodContext('2026-08-10', undefined, '08:45');
+    assert.equal(examCtx.state, 'exam_day');
+    assert.equal(examCtx.periodNumber, null);
+    assert.equal(examCtx.calendarOverride?.dayType, 'exam_day');
+
+    // Classroom status overview still loads cleanly for inspection and marks exam_day state
+    const classesRes = await server.request('/api/academic/classes', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const classesJson = await classesRes.json();
+    const targetClassId = classesJson.classes[0].id;
+
+    const overviewRes = await server.request('/api/classroom-status/overview?date=2026-08-10&time=08:45', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(overviewRes.status, 200);
+    const overviewData = await overviewRes.json();
+    assert.equal(overviewData.context.state, 'exam_day');
+
+    // Attempting to record classroom teaching status on an Exam Day is rejected cleanly (even with explicit periodNumber)
+    const statusRecRes = await server.request('/api/classroom-status/record', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        classId: targetClassId,
+        status: 'teaching',
+        periodNumber: 2,
+        schoolDate: '2026-08-10'
+      })
+    });
+    assert.equal(statusRecRes.status, 400);
+    const statusErr = await statusRecRes.json();
+    assert.equal(statusErr.code, 'EXAM_DAY_WALKTHROUGH_DISABLED');
+
+    // Student attendance session on the same Exam Day remains completely open and functional
+    const sessRes = await server.request(`/api/attendance/session?classId=${targetClassId}&date=2026-08-10`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(sessRes.status, 200);
+    const sessData = await sessRes.json();
+    assert.ok(Array.isArray(sessData.students) && sessData.students.length > 0);
+
+    const saveAttRes = await server.request('/api/attendance/session', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        classId: targetClassId,
+        date: '2026-08-10',
+        mode: 'draft',
+        baseRevision: sessData.serverRevision || 0,
+        clientMutationId: crypto.randomUUID(),
+        rosterFingerprint: sessData.rosterFingerprint,
+        records: [{ student_id: sessData.students[0].student_id, status: 'present', remarks: null }]
+      })
+    });
+    assert.equal(saveAttRes.status, 200);
+    const saveAttData = await saveAttRes.json();
+    assert.equal(saveAttData.success, true);
   });
 });

@@ -322,6 +322,54 @@ export const api = {
     if (period) params.set('period', String(period));
     return apiFetch(`/api/classroom-status/history?${params.toString()}`);
   },
+  exportClassroomStatusCsv: async (filters: {
+    date?: string;
+    startDate?: string;
+    endDate?: string;
+    period?: number | 'all';
+    sectionId?: number | 'all';
+  }): Promise<{ blob: Blob; filename: string }> => {
+    const params = new URLSearchParams();
+    if (filters.startDate || filters.endDate) {
+      if (filters.startDate) params.set('startDate', filters.startDate);
+      if (filters.endDate) params.set('endDate', filters.endDate);
+    } else if (filters.date) {
+      params.set('date', filters.date);
+    }
+    if (filters.period !== undefined && filters.period !== 'all') {
+      params.set('period', String(filters.period));
+    }
+    if (filters.sectionId !== undefined && filters.sectionId !== 'all') {
+      params.set('sectionId', String(filters.sectionId));
+    }
+
+    const token = getAuthToken();
+    const headers = new Headers();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    const response = await fetch(`/api/classroom-status/export?${params.toString()}`, { headers });
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      throw new HttpError(
+        response.status,
+        errData.error || 'Failed to export classroom status CSV.',
+        errData.code || 'EXPORT_FAILED'
+      );
+    }
+
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const fallbackName = filters.startDate && filters.endDate
+      ? `classroom-status-${filters.startDate}_to_${filters.endDate}.csv`
+      : `classroom-status-${filters.date || 'export'}.csv`;
+
+    return {
+      blob: await response.blob(),
+      filename: match ? match[1] : fallbackName
+    };
+  },
 
   // Staff & Faculty Directory (Central Verified Staff Database)
   getTeachers: (params: { search?: string; role?: string; status?: string; sectionId?: string | number } = {}) => {
@@ -348,6 +396,15 @@ export const api = {
   },
   getTeacher: (id: number) => apiFetch(`/api/admin/staff/${id}`),
   getStaffMember: (id: number) => apiFetch(`/api/admin/staff/${id}`),
+  getSectionStaff: (sectionId?: string | number) => {
+    const params = new URLSearchParams();
+    if (sectionId !== undefined && sectionId !== '' && sectionId !== 'all') {
+      params.set('sectionId', String(sectionId));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return apiFetch(`/api/academic/staff${qs}`);
+  },
+  getSectionStaffMember: (id: number) => apiFetch(`/api/academic/staff/${id}`),
   createTeacher: (payload: any) =>
     apiFetch('/api/admin/staff', { method: 'POST', body: JSON.stringify(payload) }),
   createStaff: (payload: any) =>
@@ -437,5 +494,14 @@ export const api = {
   deleteSchoolCalendarOverride: (id: number) =>
     apiFetch(`/api/admin/settings/calendar/${id}`, {
       method: 'DELETE'
+    }),
+  importSchoolCalendarCsv: (payload: {
+    csvData: string;
+    mode: 'preview' | 'commit';
+    overwriteExisting?: boolean;
+  }) =>
+    apiFetch('/api/admin/settings/calendar/import', {
+      method: 'POST',
+      body: JSON.stringify(payload)
     })
 };

@@ -61,15 +61,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ initialTab = 'user
   const toast = useToast();
   const actorUser = propUser || getCurrentUser();
   const isActorSuperAdmin = isUserSuperAdmin(actorUser);
-  const [activeTab, setActiveTab] = useState<'sections' | 'classes' | 'users' | 'backup'>(initialTab);
-
-  useEffect(() => {
-    if (!initialTab) return;
-    const timer = setTimeout(() => {
-      setActiveTab(initialTab);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [initialTab]);
+  const [activeTab, setActiveTab] = useState<'sections' | 'classes' | 'users' | 'backup'>(() => {
+    if (sessionStorage.getItem('skoolsys_admin_focus_registrations') === '1') {
+      return 'users';
+    }
+    return initialTab;
+  });
 
   // Sections State (Phase 1)
   const [sections, setSections] = useState<any[]>([]);
@@ -129,6 +126,22 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ initialTab = 'user
   const [registrations, setRegistrations] = useState<any[]>([]);
   const [regStatusFilter, setRegStatusFilter] = useState<'pending_verification' | 'rejected' | 'all'>('pending_verification');
   const [showAddUserModal, setShowAddUserModal] = useState(false);
+
+  useEffect(() => {
+    const focusRegs = sessionStorage.getItem('skoolsys_admin_focus_registrations') === '1';
+    if (focusRegs) {
+      sessionStorage.removeItem('skoolsys_admin_focus_registrations');
+    }
+    const targetTab = focusRegs ? 'users' : initialTab;
+    if (!targetTab) return;
+    const timer = setTimeout(() => {
+      setActiveTab(targetTab);
+      if (focusRegs) {
+        setRegStatusFilter('pending_verification');
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialTab]);
 
   // Registration View / Verify / Reject Modals
   const [viewingReg, setViewingReg] = useState<any | null>(null);

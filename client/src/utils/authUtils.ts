@@ -29,6 +29,30 @@ export function isUserClassTeacher(user: any): boolean {
   return false;
 }
 
+/**
+ * Checks whether the signed-in user has homeroom/admin write authority
+ * to take or modify daily attendance for a specific class.
+ */
+export function canUserManageClassAttendance(
+  user: any,
+  classId: number | null | undefined,
+  classObj?: { class_teacher_id?: number | null; class_teachers?: Array<{ id: number }> } | null
+): boolean {
+  if (!user || !classId) return false;
+  if (isUserAdmin(user)) return true;
+  const targetId = Number(classId);
+  if (Array.isArray(user.classTeacherClassIds) && user.classTeacherClassIds.map(Number).includes(targetId)) {
+    return true;
+  }
+  if (classObj?.class_teacher_id && Number(classObj.class_teacher_id) === Number(user.id)) {
+    return true;
+  }
+  if (Array.isArray(classObj?.class_teachers) && classObj.class_teachers.some((t) => Number(t.id) === Number(user.id))) {
+    return true;
+  }
+  return false;
+}
+
 export function isUserSectionHead(user: any): boolean {
   if (!user) return false;
   if (isUserAdmin(user)) return true;

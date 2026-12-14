@@ -33,7 +33,7 @@ import {
   Modal
 } from '@mantine/core';
 import { api, HttpError } from '../api/client';
-import { isUserAdmin } from '../utils/authUtils';
+import { isUserAdmin, canUserManageClassAttendance } from '../utils/authUtils';
 import { MobileSequentialAttendance } from './MobileSequentialAttendance';
 import { PREDEFINED_ABSENCE_REASONS } from '../constants/attendance';
 import { UnsubmittedAttendanceModal } from '../components/UnsubmittedAttendanceModal';
@@ -59,21 +59,31 @@ interface AttendanceProps {
   user: any;
   onNavigate?: (tab: string) => void;
   registerNavGuard?: (guard: ((targetTab: string) => boolean) | null) => void;
+  initialDisplayMode?: 'card' | 'table';
 }
 
 const getNowIsoTimestamp = () => new Date().toISOString();
 
-export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, registerNavGuard }) => {
+export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, registerNavGuard, initialDisplayMode }) => {
   const toast = useToast();
 
   const [displayMode, setDisplayMode] = useState<'card' | 'table'>(() => {
+    if (initialDisplayMode) return initialDisplayMode;
     return window.innerWidth < 768 ? 'card' : 'table';
   });
 
   const [classes, setClasses] = useState<any[]>([]);
   const [sections, setSections] = useState<any[]>([]);
   const [selectedSectionId, setSelectedSectionId] = useState<number | null>(null);
-  const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
+  const [selectedClassId, setSelectedClassId] = useState<number | null>(() => {
+    const raw = sessionStorage.getItem('skoolsys_target_attendance_class');
+    if (raw) {
+      sessionStorage.removeItem('skoolsys_target_attendance_class');
+      const parsed = Number(raw);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  });
   const [selectedDate, setSelectedDate] = useState<string>(getColomboCivilDate());
   const [dailySummaries, setDailySummaries] = useState<Record<number, any>>({});
   const [loadingHierarchy, setLoadingHierarchy] = useState<boolean>(true);
@@ -145,13 +155,23 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
     return JSON.stringify(attendanceMap) !== initialAttendanceSnapshot;
   }, [attendanceMap, initialAttendanceSnapshot]);
 
+  const selectedClassObj = useMemo(
+    () => (selectedClassId ? classes.find((c) => Number(c.id) === Number(selectedClassId)) || null : null),
+    [classes, selectedClassId]
+  );
+
+  const canManageSelectedClass = useMemo(
+    () => canUserManageClassAttendance(user, selectedClassId, selectedClassObj),
+    [user, selectedClassId, selectedClassObj]
+  );
+
   const isUnsubmitted = useMemo(() => {
-    if (!selectedClassId || students.length === 0) return false;
+    if (!selectedClassId || students.length === 0 || !canManageSelectedClass) return false;
     if (existingSession?.status !== 'submitted') {
       return hasMarksRecorded;
     }
     return isDirty;
-  }, [selectedClassId, students.length, existingSession?.status, hasMarksRecorded, isDirty]);
+  }, [selectedClassId, students.length, canManageSelectedClass, existingSession?.status, hasMarksRecorded, isDirty]);
 
   // Attempt Leave interceptor
   const handleAttemptLeave = (action: () => void) => {
@@ -252,18 +272,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
         api.getDailyAttendanceReport(dateStr).catch(() => ({ summaries: [] }))
       ]);
 
-      let availableClasses = classRes.classes || [];
-
-      // If user is a teacher, prioritize assigned classes
-      if (user.role === 'teacher' && user.assignedClassIds?.length > 0) {
-        const filtered = availableClasses.filter((c: any) =>
-          user.assignedClassIds.includes(c.id)
-        );
-        if (filtered.length > 0) {
-          availableClasses = filtered;
-        }
-      }
-
+      const availableClasses = classRes.classes || [];
       setClasses(availableClasses);
 
       // Map daily summaries by class_id
@@ -299,26 +308,34 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
           .filter((sec: any) => sec.classes.length > 0 || isUserAdmin(user));
       }
 
-      // Check for leftover classes without a section or whose section wasn't returned
+      // Group any accessible classes whose parent section isn't in rawSections (e.g. a Class Teacher's homeroom class)
       const accountedClassIds = new Set(
         enrichedSections.flatMap((s: any) => s.classes.map((c: any) => c.id))
       );
       const leftoverClasses = availableClasses.filter((c: any) => !accountedClassIds.has(c.id));
       if (leftoverClasses.length > 0) {
-        const groups: Record<string, any[]> = {};
+        const groups = new Map<string, { sectionId: number | null; name: string; classes: any[] }>();
         leftoverClasses.forEach((c: any) => {
+          const key = c.section_id ? `sec-${c.section_id}` : `name-${c.section_name || 'general'}`;
           const sName = c.section_name || 'General / Other Classes';
-          if (!groups[sName]) groups[sName] = [];
-          groups[sName].push(c);
+          if (!groups.has(key)) {
+            groups.set(key, { sectionId: c.section_id ?? null, name: sName, classes: [] });
+          }
+          groups.get(key)!.classes.push(c);
         });
-        Object.entries(groups).forEach(([name, clsList], idx) => {
+        let syntheticCounter = 1;
+        groups.forEach((grp) => {
           enrichedSections.push({
-            id: -(idx + 1), // synthetic id
-            name,
-            grade_range: clsList.map((c: any) => c.grade).filter((v, i, a) => a.indexOf(v) === i).sort((a: number, b: number) => a - b).join(', '),
-            classes: clsList,
-            classCount: clsList.length,
-            totalStudents: clsList.reduce((acc: number, c: any) => acc + (c.student_count || 0), 0)
+            id: grp.sectionId ?? -(syntheticCounter++),
+            name: grp.name,
+            grade_range: grp.classes
+              .map((c: any) => c.grade)
+              .filter((v, i, a) => a.indexOf(v) === i)
+              .sort((a: number, b: number) => a - b)
+              .join(', '),
+            classes: grp.classes,
+            classCount: grp.classes.length,
+            totalStudents: grp.classes.reduce((acc: number, c: any) => acc + (c.student_count || 0), 0)
           });
         });
       }
@@ -504,6 +521,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
   }, [selectedClassId, selectedSectionId, classes]);
 
   const handleStatusChange = (studentId: number, status: string) => {
+    if (!canManageSelectedClass) return;
     setAttendanceMap((prev) => {
       const current = prev[studentId]?.status;
       // Toggle back to unmarked if same status clicked
@@ -519,6 +537,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
   };
 
   const handleOpenAbsentModal = (student: any) => {
+    if (!canManageSelectedClass) return;
     setActiveStudentForAbsence(student);
     const existing = attendanceMap[student.student_id];
     if (existing && existing.remarks) {
@@ -600,6 +619,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
   };
 
   const handleMarkAll = (status: string) => {
+    if (!canManageSelectedClass) return;
     const previousMap = { ...attendanceMap };
     const newMap: Record<number, { status: string; remarks: string }> = {};
     students.forEach((st: any) => {
@@ -622,6 +642,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
   };
 
   const handleClearAll = () => {
+    if (!canManageSelectedClass) return;
     const previousMap = { ...attendanceMap };
     const newMap: Record<number, { status: string; remarks: string }> = {};
     students.forEach((st: any) => {
@@ -668,6 +689,10 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
 
   // Execute Submission (Draft or Final) - returns Promise<boolean>
   const handleSaveAttendance = async (mode: 'draft' | 'submitted'): Promise<boolean> => {
+    if (!canManageSelectedClass) {
+      setErrorMessage('Read-only oversight view: only the assigned class teacher or an administrator can modify this register.');
+      return false;
+    }
     if (!selectedClassId || students.length === 0) {
       setErrorMessage('Cannot save attendance: No student roster loaded for the selected class and date.');
       return false;
@@ -1180,8 +1205,8 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
             radius="md"
           />
 
-          {/* If a class is selected, show Save Draft and Submit Final buttons */}
-          {selectedClassId && (
+          {/* If a class is selected and user can manage it, show Save Draft and Submit Final buttons */}
+          {selectedClassId && canManageSelectedClass && (
             <>
               <button
                 type="button"
@@ -1604,48 +1629,54 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
               </Group>
 
               {/* Quick Roll Actions & Class Switcher */}
-              <Group gap="xs" align="center">
-                <Button.Group>
-                  <Button
-                    size="xs"
-                    variant="light"
-                    color="teal"
-                    leftSection={<CheckCircle2 size={13} />}
-                    onClick={() => handleMarkAll('present')}
-                    title="Mark all enrolled students as Present"
-                  >
-                    All Present
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="light"
-                    color="red"
-                    leftSection={<XCircle size={13} />}
-                    onClick={() => handleMarkAll('absent')}
-                    title="Mark all enrolled students as Absent"
-                  >
-                    All Absent
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    leftSection={<RotateCcw size={13} />}
-                    onClick={() => {
-                      const hasMarks = Object.values(attendanceMap).some(
-                        (r: any) => r?.status === 'present' || r?.status === 'absent'
-                      );
-                      if (hasMarks) {
-                        setClearConfirmOpen(true);
-                      } else {
-                        toast.showInfo('All students are already unmarked.');
-                      }
-                    }}
-                    title="Reset all students to Unmarked"
-                  >
-                    Clear
-                  </Button>
-                </Button.Group>
-              </Group>
+              {canManageSelectedClass ? (
+                <Group gap="xs" align="center">
+                  <Button.Group>
+                    <Button
+                      size="xs"
+                      variant="light"
+                      color="teal"
+                      leftSection={<CheckCircle2 size={13} />}
+                      onClick={() => handleMarkAll('present')}
+                      title="Mark all enrolled students as Present"
+                    >
+                      All Present
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="light"
+                      color="red"
+                      leftSection={<XCircle size={13} />}
+                      onClick={() => handleMarkAll('absent')}
+                      title="Mark all enrolled students as Absent"
+                    >
+                      All Absent
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      leftSection={<RotateCcw size={13} />}
+                      onClick={() => {
+                        const hasMarks = Object.values(attendanceMap).some(
+                          (r: any) => r?.status === 'present' || r?.status === 'absent'
+                        );
+                        if (hasMarks) {
+                          setClearConfirmOpen(true);
+                        } else {
+                          toast.showInfo('All students are already unmarked.');
+                        }
+                      }}
+                      title="Reset all students to Unmarked"
+                    >
+                      Clear
+                    </Button>
+                  </Button.Group>
+                </Group>
+              ) : (
+                <Badge color="gray" variant="light" size="sm">
+                  Read-Only Oversight
+                </Badge>
+              )}
             </Group>
           </Paper>
 
@@ -1828,14 +1859,15 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
                                     type="button"
                                     className="table-absence-reason-badge"
                                     onClick={() => handleOpenAbsentModal(st)}
-                                    title="Click to view or edit absence reason"
+                                    disabled={!canManageSelectedClass}
+                                    title={canManageSelectedClass ? 'Click to view or edit absence reason' : 'Read-only absence reason'}
                                   >
                                     <span>
                                       {attendanceMap[st.student_id]?.remarks
                                         ? attendanceMap[st.student_id].remarks
                                         : 'Absent · No reason'}
                                     </span>
-                                    <Edit3 size={11} />
+                                    {canManageSelectedClass && <Edit3 size={11} />}
                                   </button>
                                 </>
                               )}
@@ -1854,7 +1886,8 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
                             type="button"
                             className={`att-btn present ${currentStatus === 'present' ? 'active' : ''}`}
                             onClick={() => handleStatusChange(st.student_id, 'present')}
-                            title="Mark Present"
+                            disabled={!canManageSelectedClass}
+                            title={canManageSelectedClass ? 'Mark Present' : 'Read-only oversight'}
                             aria-pressed={currentStatus === 'present'}
                           >
                             P • Present
@@ -1864,7 +1897,8 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, onNavigate, regist
                             type="button"
                             className={`att-btn absent ${currentStatus === 'absent' ? 'active' : ''}`}
                             onClick={() => handleOpenAbsentModal(st)}
-                            title="Mark Absent & Record Reason"
+                            disabled={!canManageSelectedClass}
+                            title={canManageSelectedClass ? 'Mark Absent & Record Reason' : 'Read-only oversight'}
                             aria-pressed={currentStatus === 'absent'}
                           >
                             A • Absent

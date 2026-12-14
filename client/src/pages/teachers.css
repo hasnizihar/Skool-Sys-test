@@ -456,3 +456,79 @@
   font-size: 0.8125rem;
   font-weight: 600;
 }
+
+/* Assigned Access Cell */
+.teachers-access-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 215px;
+  max-width: 315px;
+}
+
+.teachers-access-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.teachers-access-group-icon {
+  color: var(--text-muted, #64748b);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 0.1rem;
+}
+
+.access-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.access-chip.section {
+  background: rgba(13, 148, 136, 0.1);
+  color: #0f766e;
+  border: 1px solid rgba(13, 148, 136, 0.22);
+}
+
+.access-chip.section-more {
+  background: #ffffff;
+  color: #0f766e;
+  border: 1px dashed rgba(13, 148, 136, 0.4);
+  cursor: default;
+}
+
+.access-chip.class {
+  background: rgba(37, 99, 235, 0.09);
+  color: #1d4ed8;
+  border: 1px solid rgba(37, 99, 235, 0.2);
+}
+
+.access-chip.class-more {
+  background: #ffffff;
+  color: #1d4ed8;
+  border: 1px dashed rgba(37, 99, 235, 0.38);
+  cursor: default;
+}
+
+.access-chip.subject {
+  background: var(--bg-subtle, #f1f5f9);
+  color: #475569;
+  border: 1px solid var(--border-color, #cbd5e1);
+  cursor: default;
+}
+
+.access-chip.school-wide {
+  background: rgba(99, 102, 241, 0.08);
+  color: #4338ca;
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  width: fit-content;
+}

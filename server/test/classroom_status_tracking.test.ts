@@ -532,4 +532,103 @@ describe('Phase 2: Live Classroom Status Tracking & 9-Period Timetable Tests', (
       assert.ok(userCount.c >= 4, 'Users must be preserved');
     });
   });
+
+  describe('7. Historical Date View & Bulk CSV Export', () => {
+    const pastDate1 = '2026-01-15';
+    const pastDate2 = '2026-01-16';
+
+    before(() => {
+      db.prepare(`
+        INSERT OR REPLACE INTO classroom_period_statuses
+        (class_id, school_date, period_number, status, activity_note, recorded_by_user_id, revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      `).run(classJuniorAId, pastDate1, 2, 'other_activity', '=SUM(A1:A2)', sectionHead1User.id);
+
+      db.prepare(`
+        INSERT OR REPLACE INTO classroom_period_statuses
+        (class_id, school_date, period_number, status, activity_note, recorded_by_user_id, revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      `).run(classSeniorAId, pastDate2, 1, 'not_teaching', 'Teacher absent', sectionHead2User.id);
+    });
+
+    it('retrieves historical school day records via GET /overview with auto-Period-1 fallback and explicit period', async () => {
+      const autoRes = await server.request(`/api/classroom-status/overview?date=${pastDate1}`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(autoRes.status, 200);
+      const autoData = await autoRes.json();
+      assert.equal(autoData.context.schoolDate, pastDate1);
+      assert.equal(autoData.context.state, 'active');
+      assert.equal(autoData.context.periodNumber, 1);
+
+      const p2Res = await server.request(`/api/classroom-status/overview?date=${pastDate1}&period=2`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(p2Res.status, 200);
+      const p2Data = await p2Res.json();
+      const juniorSec = p2Data.sections.find((s: any) => s.id === sectionJuniorId);
+      const clsA = juniorSec.classes.find((c: any) => c.id === classJuniorAId);
+      assert.equal(clsA.status, 'other_activity');
+      assert.equal(clsA.activityNote, '=SUM(A1:A2)');
+    });
+
+    it('exports single-day CSV with UTF-8 BOM and formula-injection sanitization', async () => {
+      const res = await server.request(`/api/classroom-status/export?date=${pastDate1}&period=2`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type') || '', /text\/csv/i);
+
+      const rawBytes = Buffer.from(await res.arrayBuffer());
+      assert.ok(
+        rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf,
+        'CSV response must start with UTF-8 BOM (EF BB BF)'
+      );
+      const csv = rawBytes.toString('utf8');
+      assert.ok(csv.includes('"Date","Calendar Day Type","Period Number","Period Name","Section"'));
+      assert.ok(csv.includes('"Other Activity"'));
+      assert.ok(csv.includes('"\'=SUM(A1:A2)"'), 'Leading = must be neutralized with leading single quote');
+      assert.ok(!csv.includes('"=SUM(A1:A2)"'), 'Raw unescaped formula must never appear');
+    });
+
+    it('exports multi-day bulk CSV scoped strictly to section head assigned sections', async () => {
+      const res = await server.request(
+        `/api/classroom-status/export?startDate=${pastDate1}&endDate=${pastDate2}`,
+        { headers: { Authorization: `Bearer ${sectionHead1User.token}` } }
+      );
+      assert.equal(res.status, 200);
+      const csv = await res.text();
+      const lines = csv.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+
+      // 2 days * 9 periods * 2 junior classes + 1 header = 37 lines
+      assert.equal(lines.length, 37);
+      assert.ok(csv.includes('Junior Secondary'));
+      assert.ok(!csv.includes('Senior Secondary'), 'Section Head 1 must not see Senior Secondary classes in bulk export');
+    });
+
+    it('rejects unauthorized exports (403) and invalid date ranges (400)', async () => {
+      const teacherRes = await server.request(`/api/classroom-status/export?date=${pastDate1}`, {
+        headers: { Authorization: `Bearer ${regularClassTeacher.token}` }
+      });
+      assert.equal(teacherRes.status, 403);
+
+      const crossSecRes = await server.request(
+        `/api/classroom-status/export?date=${pastDate1}&sectionId=${sectionSeniorId}`,
+        { headers: { Authorization: `Bearer ${sectionHead1User.token}` } }
+      );
+      assert.equal(crossSecRes.status, 403);
+
+      const reversedRes = await server.request(
+        `/api/classroom-status/export?startDate=${pastDate2}&endDate=${pastDate1}`,
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      );
+      assert.equal(reversedRes.status, 400);
+
+      const over31Res = await server.request(
+        `/api/classroom-status/export?startDate=2026-01-01&endDate=2026-02-05`,
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      );
+      assert.equal(over31Res.status, 400);
+    });
+  });
 });

@@ -15,7 +15,7 @@ import {
   UserCircle
 } from 'lucide-react';
 import { Tooltip } from '@mantine/core';
-import { isUserClassTeacher, isUserAdmin, getRoleDisplayLabel } from '../utils/authUtils';
+import { isUserClassTeacher, isUserAdmin, isUserSectionHead, getRoleDisplayLabel } from '../utils/authUtils';
 import './sidebar.css';
 
 interface SidebarProps {
@@ -42,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse
 }) => {
   const isAdmin = isUserAdmin(user);
+  const isSectionHead = isUserSectionHead(user);
   const isClassTeacher = isUserClassTeacher(user);
 
   // Handle Escape key to close mobile drawer
@@ -160,17 +161,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* SECTION 2: OPERATIONS */}
           <div className="nav-section-title">Operations</div>
 
-          <button
-            type="button"
-            className={navClass('classroom-status')}
-            onClick={() => handleNav('classroom-status')}
-            aria-current={currentTab === 'classroom-status' ? 'page' : undefined}
-            data-tooltip="Classroom Status"
-            title={isCollapsed ? 'Classroom Status' : undefined}
-          >
-            <Activity size={18} aria-hidden="true" />
-            <span className="nav-item-label">Classroom Status</span>
-          </button>
+          {(isAdmin || isSectionHead) && (
+            <button
+              type="button"
+              className={navClass('classroom-status')}
+              onClick={() => handleNav('classroom-status')}
+              aria-current={currentTab === 'classroom-status' ? 'page' : undefined}
+              data-tooltip="Classroom Status"
+              title={isCollapsed ? 'Classroom Status' : undefined}
+            >
+              <Activity size={18} aria-hidden="true" />
+              <span className="nav-item-label">Classroom Status</span>
+            </button>
+          )}
 
           {(isAdmin || isClassTeacher) && (
             <button
@@ -213,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="nav-item-label">Students</span>
           </button>
 
-          {isAdmin && (
+          {(isAdmin || isSectionHead) && (
             <button
               type="button"
               className={`nav-item ${currentTab === 'staff' || currentTab === 'teachers' ? 'active' : ''}`}

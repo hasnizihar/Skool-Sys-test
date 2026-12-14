@@ -12,7 +12,11 @@ import {
   Moon,
   RotateCcw,
   Clock,
-  CalendarDays
+  CalendarDays,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Download
 } from 'lucide-react';
 import {
   Paper,
@@ -22,12 +26,17 @@ import {
   Text,
   Title,
   Alert,
-  Tooltip
+  Tooltip,
+  Modal,
+  Select,
+  SegmentedControl,
+  Stack
 } from '@mantine/core';
 import { api } from '../api/client';
 import { useToast } from '../ui/useToast';
 import { LoadingState, EmptyState } from '../ui/mantine';
 import {
+  getColomboCivilDate,
   getColomboSecondsOfDay,
   formatCountdown,
   getNextPeriodCountdown
@@ -47,8 +56,16 @@ const cleanTeacherName = (name?: string | null): string => {
     .trim();
 };
 
+const shiftCivilDate = (dateStr: string, deltaDays: number): string => {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+};
+
 export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate }) => {
   const { showToast: addToast } = useToast();
+  const [todayCivilDate] = useState<string>(() => getColomboCivilDate());
+  const [selectedDate, setSelectedDate] = useState<string>(() => getColomboCivilDate());
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -57,13 +74,23 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
   const [lastSyncTime, setLastSyncTime] = useState<string>('');
   const [nowColomboSec, setNowColomboSec] = useState<number>(() => getColomboSecondsOfDay());
 
+  // CSV Export Modal state
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportScope, setExportScope] = useState<'single' | 'range'>('single');
+  const [exportStartDate, setExportStartDate] = useState<string>(() => shiftCivilDate(getColomboCivilDate(), -6));
+  const [exportEndDate, setExportEndDate] = useState<string>(() => getColomboCivilDate());
+  const [exportPeriod, setExportPeriod] = useState<string>('all');
+  const [exportSectionId, setExportSectionId] = useState<string>('all');
+  const [exporting, setExporting] = useState(false);
+
   const pollIntervalRef = useRef<any>(null);
+  const isPastDate = selectedDate < todayCivilDate;
 
   const fetchOverview = useCallback(async (isSilent = false) => {
     if (!isSilent) setRefreshing(true);
     try {
       const res = await api.getClassroomStatusOverview(
-        undefined,
+        isPastDate ? selectedDate : undefined,
         selectedPeriod !== null ? selectedPeriod : undefined
       );
       setData(res);
@@ -83,9 +110,9 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
       setLoading(false);
       if (!isSilent) setRefreshing(false);
     }
-  }, [selectedPeriod, addToast]);
+  }, [isPastDate, selectedDate, selectedPeriod, addToast]);
 
-  // Initial load and period change fetch
+  // Initial load and period/date change fetch
   useEffect(() => {
     const timer = setTimeout(() => {
       void fetchOverview(true);
@@ -93,8 +120,13 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
     return () => clearTimeout(timer);
   }, [fetchOverview]);
 
-  // Automatic Polling (every 5 seconds, pauses when tab is hidden)
+  // Automatic Polling (every 5 seconds while viewing today, pauses when tab hidden or browsing past dates)
   useEffect(() => {
+    if (isPastDate) {
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      return;
+    }
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
         if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
@@ -116,7 +148,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [fetchOverview]);
+  }, [fetchOverview, isPastDate]);
 
   // 1-second live clock tick for next-period countdown
   useEffect(() => {
@@ -145,6 +177,11 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
   }, [data?.sections]);
 
   const sections = sortedSections;
+  const canExportCsv =
+    user?.role === 'super_admin' ||
+    user?.role === 'admin' ||
+    user?.role === 'section_head' ||
+    sections.length > 0;
 
   const getBentoSpanClass = (classCount: number, sectionName: string) => {
     if (classCount >= 10 || /secondary/i.test(sectionName)) {
@@ -153,10 +190,91 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
     return 'csm-bento-span-6';
   };
 
-  const isSchoolEnded = context?.state === 'after_school' || context?.state === 'weekend' || context?.state === 'holiday';
-  const livePeriodNumber = context?.livePeriodNumber ?? context?.autoSelectedPeriod ?? (context?.isBreak ? null : context?.periodNumber) ?? null;
+  const isSchoolEnded =
+    context?.state === 'after_school' ||
+    context?.state === 'weekend' ||
+    context?.state === 'holiday' ||
+    context?.state === 'exam_day';
+  const livePeriodNumber = isPastDate
+    ? null
+    : (context?.livePeriodNumber ?? context?.autoSelectedPeriod ?? (context?.isBreak ? null : context?.periodNumber) ?? null);
   const isReviewingNonLivePeriod = selectedPeriod !== null && (livePeriodNumber === null || selectedPeriod !== livePeriodNumber);
-  const isViewingLive = !isReviewingNonLivePeriod;
+  const isViewingLive = !isPastDate && !isReviewingNonLivePeriod;
+  const isNonOperationalView = isSchoolEnded && (isViewingLive || (isPastDate && selectedPeriod === null));
+  const activeSelectedPeriod = selectedPeriod ?? (isPastDate && !isSchoolEnded ? context?.periodNumber ?? null : null);
+
+  const handleSelectDate = (nextDate: string) => {
+    if (!nextDate) return;
+    const clamped = nextDate > todayCivilDate ? todayCivilDate : nextDate;
+    setSelectedDate(clamped);
+    if (clamped >= todayCivilDate) {
+      setSelectedPeriod(null);
+    }
+  };
+
+  const handleOpenExportModal = () => {
+    setExportScope('single');
+    setExportEndDate(selectedDate);
+    setExportStartDate(shiftCivilDate(selectedDate, -6));
+    setExportPeriod(activeSelectedPeriod !== null ? String(activeSelectedPeriod) : 'all');
+    setExportSectionId('all');
+    setExportModalOpen(true);
+  };
+
+  const handleDownloadCsv = async () => {
+    if (exportScope === 'range') {
+      if (!exportStartDate || !exportEndDate) {
+        addToast({ title: 'Validation Error', message: 'Please select both start and end dates.', type: 'error' });
+        return;
+      }
+      if (exportStartDate > exportEndDate) {
+        addToast({ title: 'Validation Error', message: 'Start date must be on or before end date.', type: 'error' });
+        return;
+      }
+      const diffDays = Math.round(
+        (Date.parse(`${exportEndDate}T12:00:00Z`) - Date.parse(`${exportStartDate}T12:00:00Z`)) / 86400000
+      );
+      if (diffDays > 30) {
+        addToast({ title: 'Validation Error', message: 'Bulk CSV export range cannot exceed 31 days.', type: 'error' });
+        return;
+      }
+    }
+
+    setExporting(true);
+    try {
+      const { blob, filename } = await api.exportClassroomStatusCsv({
+        ...(exportScope === 'range'
+          ? { startDate: exportStartDate, endDate: exportEndDate }
+          : { date: selectedDate }),
+        period: exportPeriod === 'all' ? 'all' : Number(exportPeriod),
+        sectionId: exportSectionId === 'all' ? 'all' : Number(exportSectionId)
+      });
+
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+
+      addToast({
+        title: 'Export Complete',
+        message: `Downloaded ${filename}`,
+        type: 'success'
+      });
+      setExportModalOpen(false);
+    } catch (err: any) {
+      addToast({
+        title: 'Export Failed',
+        message: err.message || 'Unable to export classroom status CSV.',
+        type: 'error'
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Enforce: only Teaching Periods are selectable for status monitoring
   const teachingPeriods = useMemo(() => {
@@ -195,17 +313,64 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
           </div>
 
           <Group gap="sm" wrap="wrap" className="csm-actions" align="center">
-            <div
-              className={`csm-live-indicator ${isLiveConnected ? '' : 'error'}`}
-              title={lastSyncTime ? `Last synced: ${lastSyncTime}` : undefined}
-            >
-              <span className="csm-pulse-dot" aria-hidden="true" />
-              <span>
-                {isLiveConnected
-                  ? `Live (5s)${lastSyncTime ? ` · ${lastSyncTime}` : ''}`
-                  : 'Connecting...'}
-              </span>
+            <div className="csm-date-nav" role="group" aria-label="Classroom Status Date Navigation">
+              <div className="csm-date-input-wrap">
+                <Calendar size={15} className="csm-date-input-icon" aria-hidden="true" />
+                <input
+                  type="date"
+                  className="csm-date-input"
+                  value={selectedDate}
+                  max={todayCivilDate}
+                  onChange={(e) => handleSelectDate(e.target.value)}
+                  aria-label="Select monitoring date"
+                />
+              </div>
+              <button
+                type="button"
+                className="csm-date-step-btn"
+                onClick={() => handleSelectDate(shiftCivilDate(selectedDate, -1))}
+                aria-label="Previous day"
+                title="Previous day"
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className={`csm-date-step-btn today ${!isPastDate ? 'active' : ''}`}
+                onClick={() => handleSelectDate(todayCivilDate)}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                className="csm-date-step-btn"
+                onClick={() => handleSelectDate(shiftCivilDate(selectedDate, 1))}
+                disabled={!isPastDate}
+                aria-label="Next day"
+                title="Next day"
+              >
+                <ChevronRight size={16} />
+              </button>
             </div>
+
+            {isPastDate ? (
+              <div className="csm-live-indicator past" title={`Viewing historical records for ${selectedDate}`}>
+                <Calendar size={14} aria-hidden="true" />
+                <span>Past Record</span>
+              </div>
+            ) : (
+              <div
+                className={`csm-live-indicator ${isLiveConnected ? '' : 'error'}`}
+                title={lastSyncTime ? `Last synced: ${lastSyncTime}` : undefined}
+              >
+                <span className="csm-pulse-dot" aria-hidden="true" />
+                <span>
+                  {isLiveConnected
+                    ? `Live (5s)${lastSyncTime ? ` · ${lastSyncTime}` : ''}`
+                    : 'Connecting...'}
+                </span>
+              </div>
+            )}
 
             <Button
               variant="default"
@@ -216,6 +381,17 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
             >
               Refresh
             </Button>
+
+            {canExportCsv && (
+              <Button
+                variant="default"
+                size="sm"
+                onClick={handleOpenExportModal}
+                leftSection={<Download size={15} />}
+              >
+                Export CSV
+              </Button>
+            )}
 
             {/* Quick link for Section Heads to Mobile Mode */}
             {onNavigate && (
@@ -277,9 +453,11 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
           radius="md"
         >
           <Text size="sm">
-            {context.calendarOverride.isSchoolDay
-              ? `School is open today under a calendar override.${context.calendarOverride.timetableDayOverride ? ` Following the ${context.calendarOverride.timetableDayOverride.charAt(0).toUpperCase() + context.calendarOverride.timetableDayOverride.slice(1)} bell timetable.` : ''}`
-              : 'School is marked closed today in the Yearly School Calendar.'}
+            {context.calendarOverride.dayType === 'exam_day'
+              ? `Student attendance remains active today, while classroom teaching status monitoring is paused during exams.${context.calendarOverride.timetableDayOverride ? ` Bell reference: ${context.calendarOverride.timetableDayOverride.charAt(0).toUpperCase() + context.calendarOverride.timetableDayOverride.slice(1)} schedule.` : ''}`
+              : context.calendarOverride.isSchoolDay
+                ? `School is open today under a calendar override.${context.calendarOverride.timetableDayOverride ? ` Following the ${context.calendarOverride.timetableDayOverride.charAt(0).toUpperCase() + context.calendarOverride.timetableDayOverride.slice(1)} bell timetable.` : ''}`
+                : 'School is marked closed today in the Yearly School Calendar.'}
             {context.calendarOverride.description ? ` ${context.calendarOverride.description}` : ''}
           </Text>
         </Alert>
@@ -315,22 +493,31 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                   ? 'before'
                   : 'live'
               }`}
-              onClick={() => setSelectedPeriod(null)}
+              onClick={() => {
+                setSelectedDate(todayCivilDate);
+                setSelectedPeriod(null);
+              }}
               aria-current={isViewingLive ? 'page' : undefined}
-              title={!isViewingLive ? 'Click to return to real-time status' : 'Viewing real-time status'}
+              title={!isViewingLive ? 'Click to return to live today view' : 'Viewing real-time status'}
             >
               {isViewingLive ? (
                 <>
                   {isSchoolEnded ? (
                     <>
-                      <Moon size={14} aria-hidden="true" />
+                      {context?.state === 'exam_day' || context?.state === 'holiday' ? (
+                        <CalendarDays size={14} aria-hidden="true" />
+                      ) : (
+                        <Moon size={14} aria-hidden="true" />
+                      )}
                       <span>
                         Live &middot;{' '}
                         {context?.state === 'holiday'
                           ? context?.calendarOverride?.title || 'Holiday'
-                          : context?.state === 'weekend'
-                            ? 'Weekend'
-                            : 'School Ended'}
+                          : context?.state === 'exam_day'
+                            ? 'Exam Day (Paused)'
+                            : context?.state === 'weekend'
+                              ? 'Weekend'
+                              : 'School Ended'}
                       </span>
                     </>
                   ) : context?.isBreak ? (
@@ -353,7 +540,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
               ) : (
                 <>
                   <RotateCcw size={13} aria-hidden="true" />
-                  <span>Return to Live</span>
+                  <span>{isPastDate ? 'Return to Today' : 'Return to Live'}</span>
                 </>
               )}
             </button>
@@ -363,8 +550,8 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
             <nav className="csm-period-bar" aria-label="School Period Selection">
               {teachingPeriods.map((pInfo: any) => {
                 const pNum = pInfo.periodNumber;
-                const isCurrentLive = livePeriodNumber === pNum && !isSchoolEnded && !context?.isBreak;
-                const isSelected = selectedPeriod === pNum;
+                const isCurrentLive = !isPastDate && livePeriodNumber === pNum && !isSchoolEnded && !context?.isBreak;
+                const isSelected = activeSelectedPeriod === pNum;
                 const label = pInfo.name && /^Period\s+\d+$/i.test(pInfo.name)
                   ? pInfo.name
                   : `Period ${pNum}`;
@@ -375,8 +562,10 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                     type="button"
                     className={`csm-period-btn ${isCurrentLive ? 'is-live-period' : ''} ${isSelected ? 'active' : ''}`}
                     onClick={() => {
-                      if (pNum === livePeriodNumber) {
+                      if (!isPastDate && pNum === livePeriodNumber) {
                         setSelectedPeriod(null);
+                      } else if (isPastDate) {
+                        setSelectedPeriod(pNum);
                       } else {
                         setSelectedPeriod(selectedPeriod === pNum ? null : pNum);
                       }
@@ -385,7 +574,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                     title={
                       isCurrentLive
                         ? `${label} (Current Live Period)`
-                        : isSelected
+                        : isSelected && !isPastDate
                         ? 'Click again to return to live view'
                         : `Inspect ${label} records`
                     }
@@ -397,7 +586,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
             </nav>
           </div>
 
-          {nextPeriodCountdown && (
+          {!isPastDate && nextPeriodCountdown && (
             <div
               className={`csm-next-countdown ${nextPeriodCountdown.isUrgent ? 'urgent' : ''}`}
               title={`Time remaining until ${nextPeriodCountdown.label.replace(/^Next:\s*/, '')}`}
@@ -460,7 +649,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
           </div>
         </div>
 
-        {isSchoolEnded && isViewingLive ? (
+        {isNonOperationalView ? (
           <div className="csm-kpi-card csm-kpi-grey">
             <div className="csm-kpi-icon" aria-hidden="true">
               <Moon size={24} />
@@ -572,9 +761,15 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                     </h2>
                   </div>
                   <div className="csm-section-stats">
-                    {isSchoolEnded && isViewingLive ? (
-                      <Badge color="gray" variant="light" size="sm">
-                        School Ended &middot; {sectionTotal} Classrooms Dismissed
+                    {isNonOperationalView ? (
+                      <Badge color={context?.state === 'exam_day' ? 'indigo' : 'gray'} variant="light" size="sm">
+                        {context?.state === 'exam_day'
+                          ? 'Exam Day · Status Tracking Paused'
+                          : context?.state === 'holiday'
+                            ? 'Holiday · No Teaching Periods'
+                            : context?.state === 'weekend'
+                              ? 'Weekend · No Classes'
+                              : `School Ended · ${sectionTotal} Classrooms Dismissed`}
                       </Badge>
                     ) : (
                       <Badge color="blue" variant="light" size="sm">
@@ -587,7 +782,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
                 <div className="csm-classroom-grid">
                   {section.classes.map((cls: any) => {
                     const effectiveStatus =
-                      (isSchoolEnded && isViewingLive) || cls.status === 'school_ended'
+                      isNonOperationalView || cls.status === 'school_ended'
                         ? 'school_ended'
                         : cls.status;
 
@@ -648,7 +843,7 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
             <div className="csm-classroom-grid">
               {unassignedClasses.map((cls: any) => {
                 const effectiveStatus =
-                  (isSchoolEnded && isViewingLive) || cls.status === 'school_ended'
+                  isNonOperationalView || cls.status === 'school_ended'
                     ? 'school_ended'
                     : cls.status;
 
@@ -672,6 +867,130 @@ export const ClassroomStatusMonitoring: React.FC<Props> = ({ user, onNavigate })
           </Paper>
         )}
       </main>
+
+      <Modal
+        opened={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        title="Export Classroom Status (CSV)"
+        size="md"
+        radius="md"
+      >
+        <Stack gap="md">
+          <div>
+            <Text size="xs" fw={600} c="dimmed" mb={6}>
+              Export Scope
+            </Text>
+            <SegmentedControl
+              fullWidth
+              value={exportScope}
+              onChange={(val) => setExportScope(val as 'single' | 'range')}
+              data={[
+                { label: `Selected Day (${selectedDate})`, value: 'single' },
+                { label: 'Bulk Date Range (Max 31 Days)', value: 'range' }
+              ]}
+            />
+          </div>
+
+          {exportScope === 'range' && (
+            <Stack gap="xs">
+              <Group gap="sm" grow>
+                <label className="csm-modal-date-field">
+                  <span className="csm-modal-date-label">Start Date</span>
+                  <input
+                    type="date"
+                    className="csm-modal-date-input"
+                    value={exportStartDate}
+                    max={todayCivilDate}
+                    onChange={(e) => setExportStartDate(e.target.value)}
+                  />
+                </label>
+                <label className="csm-modal-date-field">
+                  <span className="csm-modal-date-label">End Date</span>
+                  <input
+                    type="date"
+                    className="csm-modal-date-input"
+                    value={exportEndDate}
+                    max={todayCivilDate}
+                    onChange={(e) => setExportEndDate(e.target.value)}
+                  />
+                </label>
+              </Group>
+              <Group gap="xs">
+                <Button
+                  size="xs"
+                  variant="light"
+                  onClick={() => {
+                    setExportEndDate(todayCivilDate);
+                    setExportStartDate(shiftCivilDate(todayCivilDate, -6));
+                  }}
+                >
+                  Last 7 Days
+                </Button>
+                <Button
+                  size="xs"
+                  variant="light"
+                  onClick={() => {
+                    setExportEndDate(todayCivilDate);
+                    setExportStartDate(shiftCivilDate(todayCivilDate, -13));
+                  }}
+                >
+                  Last 14 Days
+                </Button>
+                <Button
+                  size="xs"
+                  variant="light"
+                  onClick={() => {
+                    setExportEndDate(todayCivilDate);
+                    setExportStartDate(shiftCivilDate(todayCivilDate, -29));
+                  }}
+                >
+                  Last 30 Days
+                </Button>
+              </Group>
+            </Stack>
+          )}
+
+          <Select
+            label="Period Filter"
+            value={exportPeriod}
+            onChange={(val) => setExportPeriod(val || 'all')}
+            data={[
+              { value: 'all', label: 'All Periods (Periods 1–9)' },
+              ...teachingPeriods.map((p: any) => ({
+                value: String(p.periodNumber),
+                label: p.name || `Period ${p.periodNumber}`
+              }))
+            ]}
+          />
+
+          <Select
+            label="Section Filter"
+            value={exportSectionId}
+            onChange={(val) => setExportSectionId(val || 'all')}
+            data={[
+              { value: 'all', label: 'All Accessible Sections' },
+              ...sections.map((s: any) => ({
+                value: String(s.id),
+                label: s.name
+              }))
+            ]}
+          />
+
+          <Group justify="flex-end" mt="xs">
+            <Button variant="default" onClick={() => setExportModalOpen(false)} disabled={exporting}>
+              Cancel
+            </Button>
+            <Button
+              color="blue"
+              onClick={handleDownloadCsv}
+              loading={exporting}
+              leftSection={<Download size={15} />}
+            >
+              Download CSV
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </div>
   );
 };

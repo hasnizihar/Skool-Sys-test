@@ -287,6 +287,74 @@ describe('Phase 2: Section Head Access Correction & Class Management Tests', () 
       const res = await server.request('/api/classroom-status/overview');
       assert.equal(res.status, 401);
     });
+
+    it('10. GET /api/academic/classes strictly scopes classes to user access boundaries', async () => {
+      const shRes = await server.request('/api/academic/classes', {
+        headers: { Authorization: `Bearer ${shSingleUser.token}` }
+      });
+      assert.equal(shRes.status, 200);
+      const shIds = (await shRes.json()).classes.map((c: any) => c.id);
+      assert.ok(shIds.includes(classInSec1Id));
+      assert.ok(!shIds.includes(classInSec2Id), 'Section Head 1 must not receive Section 2 classes');
+
+      const teacherRes = await server.request('/api/academic/classes', {
+        headers: { Authorization: `Bearer ${teacherOnlyUser.token}` }
+      });
+      assert.equal(teacherRes.status, 200);
+      const teacherIds = (await teacherRes.json()).classes.map((c: any) => c.id);
+      assert.ok(!teacherIds.includes(classInSec2Id));
+
+      const adminRes = await server.request('/api/academic/classes', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(adminRes.status, 200);
+      const adminIds = (await adminRes.json()).classes.map((c: any) => c.id);
+      assert.ok(adminIds.includes(classInSec1Id));
+      assert.ok(adminIds.includes(classInSec2Id));
+    });
+
+    it('11. Section Head sees only staff assigned to classes in their section(s) via /api/academic/staff', async () => {
+      // Assign teacherOnlyUser as class teacher of classInSec1Id so they belong to Section 1
+      db.prepare('UPDATE classes SET class_teacher_id = ? WHERE id = ?').run(teacherOnlyUser.id, classInSec1Id);
+
+      // Create another teacher strictly inside Section 2
+      const passHash = bcrypt.hashSync('TestPass123!', 8);
+      const sec2TeacherId = Number(
+        db.prepare(`
+          INSERT INTO users (username, email, password_hash, full_name, role, is_active, account_status)
+          VALUES ('t_sec2_only', 'tsec2@kcc.local', ?, 'Teacher Sec 2 Only', 'teacher', 1, 'verified')
+        `).run(passHash).lastInsertRowid
+      );
+      db.prepare('UPDATE classes SET class_teacher_id = ? WHERE id = ?').run(sec2TeacherId, classInSec2Id);
+
+      // Section Head 1 lists staff -> gets Section 1 staff, never Section 2-only staff
+      const shRes = await server.request('/api/academic/staff', {
+        headers: { Authorization: `Bearer ${shSingleUser.token}` }
+      });
+      assert.equal(shRes.status, 200);
+      const staffIds = (await shRes.json()).staff.map((s: any) => s.id);
+      assert.ok(staffIds.includes(teacherOnlyUser.id), 'Must include Section 1 class teacher');
+      assert.ok(!staffIds.includes(sec2TeacherId), 'Must exclude Section 2-only class teacher');
+
+      // Section Head 1 can inspect Section 1 staff profile + activity, but gets 403 for Section 2 teacher
+      const detailOk = await server.request(`/api/academic/staff/${teacherOnlyUser.id}`, {
+        headers: { Authorization: `Bearer ${shSingleUser.token}` }
+      });
+      assert.equal(detailOk.status, 200);
+      const detailData = await detailOk.json();
+      assert.ok(Array.isArray(detailData.staff.recent_activity));
+
+      const detailForbidden = await server.request(`/api/academic/staff/${sec2TeacherId}`, {
+        headers: { Authorization: `Bearer ${shSingleUser.token}` }
+      });
+      assert.equal(detailForbidden.status, 403);
+
+      // Regular non-section-head teacher gets 403
+      const teacherListRes = await server.request('/api/academic/staff', {
+        headers: { Authorization: `Bearer ${teacherOnlyUser.token}` }
+      });
+      assert.equal(teacherListRes.status, 403);
+    });
   });
 
   describe('Part B: Class Management - Creation, Validation & Updating', () => {

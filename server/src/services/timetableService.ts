@@ -26,7 +26,7 @@ export interface TimetableConfig {
 
 export interface ActivePeriodContext {
   configured: boolean;
-  state: 'active' | 'break' | 'before_school' | 'after_school' | 'weekend' | 'holiday' | 'unconfigured';
+  state: 'active' | 'break' | 'before_school' | 'after_school' | 'weekend' | 'holiday' | 'exam_day' | 'unconfigured';
   periodNumber: number | null;
   periodName: string | null;
   startTime: string | null;
@@ -335,6 +335,26 @@ export function resolveActivePeriodContext(
       isBreak: false,
       message: `${calendarOverride.dayType === 'holiday' ? 'Holiday' : 'School Closed'}: ${calendarOverride.title}`,
       autoSelectedPeriod,
+      calendarOverride,
+      availablePeriods,
+      breakInfo
+    };
+  }
+
+  // 1b. Exam Day Override (Student attendance remains open; live classroom status walkthrough is paused)
+  if (calendarOverride && calendarOverride.isSchoolDay && calendarOverride.dayType === 'exam_day') {
+    return {
+      configured: config.isConfigured,
+      state: 'exam_day',
+      periodNumber: null,
+      periodName: null,
+      startTime: null,
+      endTime: null,
+      schoolDate,
+      currentTime,
+      isBreak: false,
+      message: `Exam Day: ${calendarOverride.title}. Student attendance is active; classroom status monitoring is paused during exams.`,
+      autoSelectedPeriod: undefined,
       calendarOverride,
       availablePeriods,
       breakInfo

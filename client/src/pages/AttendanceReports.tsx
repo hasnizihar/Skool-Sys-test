@@ -29,7 +29,11 @@ import { LoadingState } from '../ui/mantine';
 import { CalendarOverrideBanner } from '../components/CalendarOverrideBanner';
 import './attendanceReports.css';
 
-export const AttendanceReports: React.FC = () => {
+interface AttendanceReportsProps {
+  user?: any;
+}
+
+export const AttendanceReports: React.FC<AttendanceReportsProps> = ({ user }) => {
   const [activeTab, setActiveTab] = useState<'daily' | 'monthly'>('daily');
   const [selectedDate, setSelectedDate] = useState<string>(getColomboCivilDate());
 
@@ -41,6 +45,12 @@ export const AttendanceReports: React.FC = () => {
   const [sections, setSections] = useState<any[]>([]);
   const [selectedSection, setSelectedSection] = useState<string>('all');
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
+  const [homeroomOnly, setHomeroomOnly] = useState(false);
+
+  const homeroomClassIdSet = useMemo(
+    () => new Set<number>((user?.classTeacherClassIds || []).map(Number)),
+    [user?.classTeacherClassIds]
+  );
 
   // Monthly Report State
   const [classes, setClasses] = useState<any[]>([]);
@@ -94,31 +104,41 @@ export const AttendanceReports: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    api.getClasses()
-      .then((res) => {
+    Promise.all([
+      api.getClasses().catch(() => ({ classes: [] })),
+      api.getSections().catch(() => ({ sections: [] }))
+    ])
+      .then(([classRes, secRes]) => {
         if (cancelled) return;
-        const cls = res.classes || [];
+        const cls: any[] = classRes?.classes || [];
         setClasses(cls);
-        setMonthlyClassId((prev) => prev || (cls.length > 0 ? cls[0].id : null));
-      })
-      .catch((err) => {
-        console.error('Failed to load classes:', err);
-      });
+        const preferredHomeroom = cls.find((c) => homeroomClassIdSet.has(Number(c.id)));
+        setMonthlyClassId((prev) => prev || preferredHomeroom?.id || (cls.length > 0 ? cls[0].id : null));
 
-    api.getSections()
-      .then((res) => {
-        if (!cancelled && res?.sections) {
-          setSections(res.sections);
-        }
+        const baseSections: any[] = secRes?.sections || [];
+        const knownSectionIds = new Set(baseSections.map((s) => Number(s.id)));
+        const mergedSections = [...baseSections];
+
+        cls.forEach((c) => {
+          if (c.section_id && !knownSectionIds.has(Number(c.section_id))) {
+            knownSectionIds.add(Number(c.section_id));
+            mergedSections.push({
+              id: c.section_id,
+              name: c.section_name || `Section ${c.section_id}`
+            });
+          }
+        });
+
+        setSections(mergedSections);
       })
       .catch((err) => {
-        console.error('Failed to load sections:', err);
+        console.error('Failed to load classes or sections:', err);
       });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [homeroomClassIdSet]);
 
   useEffect(() => {
     if (activeTab !== 'daily') return;
@@ -177,10 +197,13 @@ export const AttendanceReports: React.FC = () => {
       ? 'all'
       : selectedGrade;
 
-  // Filtered classes based on section and grade filters
+  // Filtered classes based on section, grade, and homeroom scope filters
   const filteredClasses = useMemo(() => {
     if (!dailyClasses) return [];
     return dailyClasses.filter((c: any) => {
+      if (homeroomOnly && !homeroomClassIdSet.has(Number(c.class_id))) {
+        return false;
+      }
       const classInfo = classes.find((cl) => cl.id === c.class_id);
       const secId = c.section_id ?? classInfo?.section_id;
       const g = c.grade ?? classInfo?.grade;
@@ -193,13 +216,16 @@ export const AttendanceReports: React.FC = () => {
       }
       return true;
     });
-  }, [dailyClasses, classes, selectedSection, effectiveGrade]);
+  }, [dailyClasses, classes, selectedSection, effectiveGrade, homeroomOnly, homeroomClassIdSet]);
 
-  // Filtered absent students based on section and grade filters
+  // Filtered absent students based on section, grade, and homeroom scope filters
   const dailyAbsentStudents = dailyData?.absentStudents;
   const filteredAbsentStudents = useMemo(() => {
     if (!dailyAbsentStudents) return [];
     return dailyAbsentStudents.filter((st: any) => {
+      if (homeroomOnly && !homeroomClassIdSet.has(Number(st.class_id))) {
+        return false;
+      }
       const classInfo = classes.find((cl) => cl.name === st.class_name || cl.id === st.class_id);
       const secId = st.section_id ?? classInfo?.section_id;
       const g = st.grade ?? classInfo?.grade;
@@ -212,11 +238,14 @@ export const AttendanceReports: React.FC = () => {
       }
       return true;
     });
-  }, [dailyAbsentStudents, classes, selectedSection, effectiveGrade]);
+  }, [dailyAbsentStudents, classes, selectedSection, effectiveGrade, homeroomOnly, homeroomClassIdSet]);
 
   // Monthly classes filtered by section and grade
   const monthlyFilteredClasses = useMemo(() => {
     return classes.filter((c) => {
+      if (homeroomOnly && !homeroomClassIdSet.has(Number(c.id))) {
+        return false;
+      }
       if (selectedSection !== 'all' && String(c.section_id) !== String(selectedSection)) {
         return false;
       }
@@ -225,7 +254,7 @@ export const AttendanceReports: React.FC = () => {
       }
       return true;
     });
-  }, [classes, selectedSection, effectiveGrade]);
+  }, [classes, selectedSection, effectiveGrade, homeroomOnly, homeroomClassIdSet]);
 
   const effectiveMonthlyClassId = useMemo(() => {
     if (monthlyFilteredClasses.length === 0) return monthlyClassId;
@@ -427,7 +456,21 @@ export const AttendanceReports: React.FC = () => {
                   </select>
                 </div>
 
-                {(selectedSection !== 'all' || selectedGrade !== 'all') && (
+                {homeroomClassIdSet.size > 0 && classes.length > homeroomClassIdSet.size && (
+                  <div className="reports-control-group" style={{ alignSelf: 'flex-end' }}>
+                    <Button
+                      size="xs"
+                      variant={homeroomOnly ? 'filled' : 'light'}
+                      color="indigo"
+                      onClick={() => setHomeroomOnly((prev) => !prev)}
+                      style={{ height: 36 }}
+                    >
+                      {homeroomOnly ? 'Showing My Homeroom' : 'My Homeroom Class'}
+                    </Button>
+                  </div>
+                )}
+
+                {(selectedSection !== 'all' || selectedGrade !== 'all' || homeroomOnly) && (
                   <div className="reports-control-group" style={{ alignSelf: 'flex-end' }}>
                     <button
                       type="button"
@@ -435,6 +478,7 @@ export const AttendanceReports: React.FC = () => {
                       onClick={() => {
                         setSelectedSection('all');
                         setSelectedGrade('all');
+                        setHomeroomOnly(false);
                       }}
                       title="Reset filters"
                     >
@@ -688,7 +732,14 @@ export const AttendanceReports: React.FC = () => {
 
                           return (
                             <tr key={c.class_id}>
-                              <td><strong>{c.class_name}</strong></td>
+                              <td>
+                                <strong>{c.class_name}</strong>
+                                {homeroomClassIdSet.has(Number(c.class_id)) && (
+                                  <Badge color="indigo" variant="light" size="xs" ml={8}>
+                                    Homeroom
+                                  </Badge>
+                                )}
+                              </td>
                               <td style={{ color: 'var(--text-muted)' }}>
                                 {c.class_teacher_name ? c.class_teacher_name.replace(/^DEMO ONLY:\s*/i, '').replace(/\s*\(Synthetic Teacher\)/i, '').trim() : 'Unassigned'}
                               </td>
